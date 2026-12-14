@@ -3,11 +3,18 @@
 import os
 import wave
 
-from .recognition import SAMPLE_RATE, Recognizer, Transcript, feed_pcm, _validate_chunk_samples
+from .recognition import (
+    SAMPLE_RATE,
+    Transcript,
+    BatchRecognizer,
+    StreamingRecognizer,
+    feed_pcm,
+    _validate_chunk_samples,
+)
 
 
 def run_wav(
-    recognizer: Recognizer,
+    recognizer: BatchRecognizer | StreamingRecognizer,
     path: str | os.PathLike[str],
     *,
     chunk_samples: int = 1600,
@@ -38,6 +45,12 @@ def run_wav(
 
     if len(pcm) != sample_count * 2:
         raise ValueError("truncated WAV audio data")
+
+    if isinstance(recognizer, BatchRecognizer):
+        transcript = recognizer.recognize(pcm)
+        if not isinstance(transcript, Transcript) or not transcript.final or transcript.sample_end != sample_count:
+            raise ValueError("batch recognizer returned invalid end-of-input transcript")
+        return (transcript,)
 
     run = recognizer.new_run(max_samples=max_samples if max_samples is not None else max(1, sample_count))
     try:

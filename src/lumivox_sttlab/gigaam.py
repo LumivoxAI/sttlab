@@ -6,7 +6,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from ._providers import DEFAULT_PROVIDERS, load_with_providers
-from .recognition import Transcript, IntermediateOutput, RecognitionCapabilities, _RunBase
+from .recognition import Transcript, IntermediateOutput, RecognitionCapabilities, _validate_pcm
 
 _MODELS = frozenset(
     {
@@ -64,49 +64,12 @@ class Gigaam:
         self.model = model
         self._asr, self.provider = load_with_providers(providers, ort.get_available_providers(), load)
 
-    def new_run(self, *, max_samples: int) -> "GigaamRun":
-        """Allocate a run; max_samples bounds retained PCM until final inference."""
-        return GigaamRun(self, max_samples)
-
-
-class GigaamRun(_RunBase):
-    def __init__(self, runtime: Gigaam, max_samples: int) -> None:
-        super().__init__(max_samples)
-        self._runtime = runtime
-        self._chunks: list[bytes] = []
-
-    def feed(self, pcm: bytes, *, speech: bool = True) -> tuple[Transcript, ...]:
-        try:
-            self._accept(pcm, speech)
-        except OverflowError:
-            self._chunks.clear()
-            raise
-        try:
-            if pcm:
-                self._chunks.append(pcm)
-        except Exception:
-            self._fail()
-            self._chunks.clear()
-            raise
-        return ()
-
-    def finish(self) -> tuple[Transcript, ...]:
-        self._finish()
-        try:
-            if not self._chunks:
-                text = ""
-            else:
-                audio = np.frombuffer(b"".join(self._chunks), dtype="<i2").astype(np.float32) / 32768
-                text = self._runtime._asr.recognize(audio, sample_rate=16_000)
-            result = (self._output(text, final=True),)
-            self._complete()
-            return result
-        except Exception:
-            self._fail()
-            raise
-        finally:
-            self._chunks.clear()
-
-    def abort(self) -> None:
-        super().abort()
-        self._chunks.clear()
+    def recognize(self, pcm: bytes) -> Transcript:
+        """Recognize one complete PCM segment without staging or chunking it."""
+        _validate_pcm(pcm)
+        if not pcm:
+            text = ""
+        else:
+            audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+            text = self._asr.recognize(audio, sample_rate=16_000)
+        return Transcript(text=text, revision=1, sample_end=len(pcm) // 2, final=True)

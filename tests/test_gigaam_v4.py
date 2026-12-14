@@ -1,0 +1,128 @@
+"""GigaAM 323ca698 native FP32 trace on the pinned short T-one recording."""
+
+import os
+import wave
+import hashlib
+from typing import Literal, cast
+from pathlib import Path
+from itertools import cycle
+
+import pytest
+
+from lumivox_sttlab import RunOutcome, Transcript, IntermediateOutput
+from lumivox_sttlab.gigaam_v4 import GigaamV4
+
+_FULL = ("ну сейчас к тебе приедет бригада давай давай я жду", "Ну сейчас к тебе приедет бригада, давай, я жду.")
+# Packet end -> (raw, e2e) vendor deltas. Missing entries must produce no event.
+_PACKETS = {
+    160: {
+        9600: ("ну", "Ну"),
+        12800: (" сейчас", " сейчас"),
+        22400: (" к тебе", " к тебе"),
+        28800: (" при", " при"),
+        32000: ("ед", "ед"),
+        35200: ("ет", "ет"),
+        38400: (" бри", " бри"),
+        41600: ("гада", "гада"),
+        51200: (" давай", ", давай"),
+        80000: ("", "."),
+        99200: (" давай", " Да"),
+        101760: ("", "вай"),
+    },
+    320: {
+        6400: ("ну", "Ну"),
+        12800: (" сейчас", " сейчас"),
+        22400: (" к тебе", " к тебе"),
+        32000: (" приед", " приед"),
+        38400: ("ет брига", "ет брига"),
+        41600: ("да", "да"),
+        54400: (" давай", ", давай"),
+        99200: (" давай", ", да"),
+    },
+    640: {
+        12800: ("ну сейчас", "Ну"),
+        22400: (" к те", " сейчас к те"),
+        32000: ("бе приед", "бе приед"),
+        41600: ("ет бригада", "ет бригада"),
+        54400: (" давай", ", давай"),
+    },
+}
+_TAIL = {160: (" я жду", ", я жду."), 320: (" я жду", "вай, я жду."), 640: (" я жду", ". Давай, я жду.")}
+
+
+def test_invalid_head_rejected_before_loading(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="head"):
+        GigaamV4(tmp_path, device="cpu", head=cast(Literal["raw"], "both"))
+
+
+@pytest.mark.model
+@pytest.mark.parametrize("head", ["raw", "e2e"])
+def test_native_trace_and_independent_runs(head: Literal["raw", "e2e"]) -> None:
+    root = os.getenv("STTLAB_V4_DIR")
+    if not root:
+        pytest.skip("set STTLAB_V4_DIR to the local v4_rnnt directory")
+    path = Path(__file__).parents[1] / "data/tone/audio_short_16k.wav"
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert digest == "47112005d11925d8c380eb4794977c0bc57701d5bcdb80c6ab6c56cfa5745903"
+    with wave.open(str(path)) as wav:
+        pcm = cast(bytes, wav.readframes(wav.getnframes()))
+    samples = len(pcm) // 2
+    idx = int(head == "e2e")
+    model = GigaamV4(root, device=os.getenv("STTLAB_V4_DEVICE", "cpu"), head=head)
+    assert model.recognize(pcm) == Transcript(_FULL[idx], 1, samples, True)
+    with pytest.raises(ValueError):
+        model.recognize(b"x")
+    with pytest.raises(ValueError):
+        model.streaming(future_context_ms=200)
+    for size in (0, 1, 319, 320, 997):
+        assert model.recognize(pcm[: size * 2]) == Transcript("", 1, size, True)
+
+    views = {ms: model.streaming(future_context_ms=ms) for ms in _PACKETS}
+    runs = {ms: view.new_run(max_samples=samples) for ms, view in views.items()}
+    observed: dict[int, list[Transcript]] = {ms: [] for ms in views}
+    for start in range(0, len(pcm), 6400):
+        for ms, run in runs.items():
+            observed[ms].extend(run.feed(pcm[start : start + 6400]))
+    for ms, view in views.items():
+        view.capabilities.require(intermediate=IntermediateOutput.APPEND_ONLY)
+        run = runs[ms]
+        text = ""
+        expected: list[Transcript] = []
+        for end, pair in _PACKETS[ms].items():
+            if pair[idx]:
+                text += pair[idx]
+                expected.append(Transcript(text, len(expected) + 1, end, False))
+        assert observed[ms] == expected
+        text += _TAIL[ms][idx]
+        assert run.finish() == (Transcript(text, len(expected) + 1, samples, True),)
+        assert run.outcome is RunOutcome.FINISHED
+        with pytest.raises(RuntimeError):
+            run.finish()
+
+        irregular = view.new_run(max_samples=samples)
+        interrupted = view.new_run(max_samples=samples)
+        interrupted.feed(pcm[:30000])
+        start = 0
+        for length in cycle((2, 638, 1994, 34612, 5130)):
+            if start >= len(pcm):
+                break
+            for update in irregular.feed(pcm[start : start + length], speech=False):
+                assert text.startswith(update.text)
+            start += length
+        interrupted.abort()
+        assert interrupted.outcome is RunOutcome.ABORTED
+        with pytest.raises(RuntimeError):
+            interrupted.finish()
+        assert irregular.finish()[0].text == text
+        for size in (0, 1, 319, 320, 997):
+            short = view.new_run(max_samples=max(1, size))
+            assert short.feed(pcm[: size * 2]) == ()
+            assert short.finish() == (Transcript("", 1, size, True),)
+        limited = view.new_run(max_samples=997)
+        limited.feed(pcm[:1994])
+        with pytest.raises(OverflowError):
+            limited.feed(b"\0\0")
+        assert limited.outcome is RunOutcome.OVERFLOW
+        with pytest.raises(RuntimeError):
+            limited.finish()
+    assert model.recognize(pcm).text == _FULL[idx]

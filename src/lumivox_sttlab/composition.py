@@ -23,7 +23,14 @@ from .turn import (
     TurnObservation,
     LifecycleObservation,
 )
-from .recognition import Recognizer, RunOutcome, Transcript, RecognitionRun, IntermediateOutput
+from .recognition import (
+    RunOutcome,
+    Transcript,
+    RecognitionRun,
+    BatchRecognizer,
+    IntermediateOutput,
+    StreamingRecognizer,
+)
 
 
 def _positive_int(value: int, name: str) -> None:
@@ -202,7 +209,7 @@ class SilenceEndpointPipeline:
     """Streaming recognition with endpoint actions from labelled silence."""
 
     def __init__(
-        self, recognizer: Recognizer, *, recognizer_source: str, silence_source: str, rule: SilenceRule
+        self, recognizer: StreamingRecognizer, *, recognizer_source: str, silence_source: str, rule: SilenceRule
     ) -> None:
         _name(recognizer_source, "recognizer_source")
         _name(silence_source, "silence_source")
@@ -299,8 +306,8 @@ class TextEndpointBatchPipeline:
 
     def __init__(
         self,
-        streaming: Recognizer,
-        batch: Recognizer,
+        streaming: StreamingRecognizer,
+        batch: BatchRecognizer,
         scorer: TextScoreProducer,
         *,
         streaming_source: str,
@@ -440,7 +447,6 @@ class TextEndpointBatchRun(_ComposedRun):
 
     def finish(self) -> tuple[PipelineEvent, ...]:
         self._require_open()
-        batch_run: RecognitionRun | None = None
         try:
             events: list[PipelineEvent] = [ObservationEvent(self._lifecycle(LifecycleSignal.END_OF_INPUT))]
             streaming = self._streaming.finish()
@@ -459,11 +465,7 @@ class TextEndpointBatchRun(_ComposedRun):
 
         if self._batch_requested:
             try:
-                batch_run = self._pipeline.batch.new_run(max_samples=self.max_samples)
-                unexpected = batch_run.feed(bytes(self._retained), speech=True)
-                if unexpected:
-                    raise ValueError("batch recognizer emitted intermediate transcripts")
-                batch = batch_run.finish()
+                batch = (self._pipeline.batch.recognize(bytes(self._retained)),)
                 _validate_transcripts(batch, sample_end=self.sample_end, require_final=True)
                 events.extend(
                     _transcript_events(
@@ -475,8 +477,6 @@ class TextEndpointBatchRun(_ComposedRun):
                 )
             except Exception as error:
                 self._terminate_failure("batch", error)
-                if batch_run is not None:
-                    _safe_abort(batch_run)
                 raise
         self._release()
         self._outcome = RunOutcome.FINISHED

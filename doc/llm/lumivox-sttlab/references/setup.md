@@ -36,6 +36,18 @@ uv sync --python /usr/bin/python3 --all-packages --all-groups --all-extras --no-
 
 Do not omit `--no-extra gpu`: the two runtimes conflict. System packages support sibling projects; STTlab itself needs neither GStreamer nor a logger argument.
 
+## GigaAM v4 optional extra and artifacts
+
+Install `gigaam-v4` to get native PyTorch v4 inference (`torch==2.10.0`,
+`torchaudio==2.10.0`, SentencePiece and OmegaConf). This is separate from the
+`gigaam` extra for onnx-asr v3; do not install/use upstream GigaAM. The adapter
+requires the original pinned local v4 model directory, verifies checkpoint and
+selected tokenizer hashes before deserialization, and never downloads artifacts.
+Choose `GigaamV4(path, device="cpu"|"cuda", head="raw"|"e2e")`. Model tests use
+`STTLAB_V4_DIR` and `STTLAB_V4_DEVICE` (default `cpu`); run
+`tests/test_gigaam_v4.py` only when the model files and extra are installed.
+Skipped tests provide no evidence of model inference. See
+[recognition reference](recognition.md) for batch/stream migration and output semantics.
 ## Local artifacts and provider errors
 
 Use application-configured paths. For a known compatible CPU setup, fetch only the required Hugging Face files with `hf_hub_download(repo, filename, revision=rev, local_dir=directory)` from `huggingface_hub` (a separate provisioning tool):

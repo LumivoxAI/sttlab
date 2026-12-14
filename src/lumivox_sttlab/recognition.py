@@ -6,7 +6,7 @@ use a worker outside an asyncio transport loop. Serialize calls to each run.
 """
 
 from enum import Enum
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 from dataclasses import dataclass
 
 SAMPLE_RATE = 16_000
@@ -27,6 +27,7 @@ class IntermediateOutput(str, Enum):
     NONE = "none"
     COMPLETED_PHRASES = "completed_phrases"
     REVISABLE_PARTIALS = "revisable_partials"
+    APPEND_ONLY = "append_only"
 
 
 @dataclass(frozen=True)
@@ -89,17 +90,25 @@ class RecognitionRun(Protocol):
         ...
 
 
-class Recognizer(Protocol):
-    """Reusable loaded model; implementation owns its native audio conversion."""
+@runtime_checkable
+class BatchRecognizer(Protocol):
+    """Reusable complete-segment recognizer."""
 
     @property
-    def capabilities(self) -> RecognitionCapabilities:
-        """Behavior a caller may require before creating or connecting a run."""
+    def capabilities(self) -> RecognitionCapabilities: ...
+
+    def recognize(self, pcm: bytes) -> Transcript:
+        """Recognize one complete PCM segment and return its final snapshot."""
         ...
 
-    def new_run(self, *, max_samples: int) -> RecognitionRun:
-        """Create a fresh run with a caller-chosen bound in 16-kHz samples."""
-        ...
+
+class StreamingRecognizer(Protocol):
+    """Reusable model creating isolated bounded streaming runs."""
+
+    @property
+    def capabilities(self) -> RecognitionCapabilities: ...
+
+    def new_run(self, *, max_samples: int) -> RecognitionRun: ...
 
 
 class _RunBase:
@@ -123,8 +132,7 @@ class _RunBase:
     def _accept(self, pcm: bytes, speech: bool = True) -> None:
         if self._closed:
             raise RuntimeError("run already finished or aborted")
-        if not isinstance(pcm, bytes) or len(pcm) % 2:
-            raise ValueError("expected complete mono PCM S16LE samples as bytes")
+        _validate_pcm(pcm)
         if not isinstance(speech, bool):
             raise ValueError("speech must be a bool")
         if self.sample_end + len(pcm) // 2 > self.max_samples:
@@ -163,6 +171,11 @@ class _RunBase:
         self._terminate(RunOutcome.ABORTED)
 
 
+def _validate_pcm(pcm: bytes) -> None:
+    if not isinstance(pcm, bytes) or len(pcm) % 2:
+        raise ValueError("expected complete mono PCM S16LE samples as bytes")
+
+
 def feed_pcm(run: RecognitionRun, pcm: bytes, *, chunk_samples: int = 1600) -> tuple[Transcript, ...]:
     """Feed a complete PCM buffer in uniform speech=True chunks, without finishing.
 
@@ -170,8 +183,7 @@ def feed_pcm(run: RecognitionRun, pcm: bytes, *, chunk_samples: int = 1600) -> t
     format; callers supply raw PCM. An empty buffer produces no feed calls.
     """
     _validate_chunk_samples(chunk_samples)
-    if not isinstance(pcm, bytes) or len(pcm) % 2:
-        raise ValueError("expected complete mono PCM S16LE samples as bytes")
+    _validate_pcm(pcm)
     events: list[Transcript] = []
     for offset in range(0, len(pcm), chunk_samples * 2):
         events.extend(run.feed(pcm[offset : offset + chunk_samples * 2], speech=True))

@@ -33,7 +33,8 @@ dependencies = [
 | Extra | Возможности / зависимости |
 | --- | --- |
 | `tone` | Ресэмплинг T-one через `soxr>=0.5,<1` |
-| `gigaam` | Загрузка и распознавание GigaAM через `onnx-asr>=0.12,<0.13` |
+| `gigaam` | v3/multilingual GigaAM через `onnx-asr>=0.12,<0.13` |
+| `gigaam-v4` | native streaming/full-context v4: `torch==2.10.0`, `torchaudio==2.10.0`, `sentencepiece`, `omegaconf` |
 | `smart-turn` | Закреплённые NumPy 2.3.3 и transformers 4.57.1 для preprocessing |
 | `cpu` | `onnxruntime>=1.24.1,<1.26` |
 | `gpu` | `onnxruntime-gpu>=1.24.1,<1.26` |
@@ -44,6 +45,17 @@ ONNX-компонентов. Базовая установка содержит 
 `onnxruntime`, и uv считает их несовместимыми. Чистым контрактам и правилам model
 extras не нужны. Версии smart-turn сохраняют проверенное соответствие признаков
 и scores; более новые зависимости не считаются автоматически совместимыми.
+
+### Локальная настройка GigaAM v4
+
+Отдельно установите `gigaam-v4`; он не устанавливает и не использует upstream `gigaam`.
+Локально подготовьте исходный pinned-каталог v4 с `v4_rnnt.ckpt` и tokenizer выбранной
+головы: `v4_rnnt_raw_tokenizer.model` или `v4_rnnt_e2e_tokenizer.model`. Adapter
+проверяет хеши до десериализации checkpoint. Не изменяйте и не подменяйте файлы.
+Для модельных тестов задайте `STTLAB_V4_DIR`, при необходимости `STTLAB_V4_DEVICE`
+(по умолчанию `cpu`; `cuda` для CUDA), затем выполните `tests/test_gigaam_v4.py`
+в среде с extra и весами. Пропущенный тест не подтверждает работоспособность.
+Автозагрузки нет; не считайте параллельный inference безопасным без отдельной проверки.
 
 ## CPU и CUDA
 
@@ -66,6 +78,17 @@ uv run python -c 'import onnxruntime as ort; print(ort.__version__, ort.get_avai
 может выполнять вспомогательные операции на CPU. Для таких утверждений нужен
 profiling. Безопасность одновременного inference ещё не гарантирована;
 сериализуйте обращения.
+
+### Локальная настройка GigaAM v4
+
+Отдельно установите `gigaam-v4`; он не устанавливает и не использует upstream `gigaam`.
+Локально подготовьте исходный pinned-каталог v4 с `v4_rnnt.ckpt` и tokenizer выбранной
+головы: `v4_rnnt_raw_tokenizer.model` или `v4_rnnt_e2e_tokenizer.model`. Adapter
+проверяет хеши до десериализации checkpoint. Не изменяйте и не подменяйте файлы.
+Для модельных тестов задайте `STTLAB_V4_DIR`, при необходимости `STTLAB_V4_DEVICE`
+(по умолчанию `cpu`; `cuda` для CUDA), затем выполните `tests/test_gigaam_v4.py`
+в среде с extra и весами. Пропущенный тест не подтверждает работоспособность.
+Автозагрузки нет; не считайте параллельный inference безопасным без отдельной проверки.
 
 ## Явная загрузка артефактов
 

@@ -28,6 +28,49 @@ for transcript in run_wav(recognizer, WAV_PATH):  # WAV_PATH: моно WAV, PCM 
 transcripts = run_wav(recognizer, WAV_PATH, max_samples=16_000 * 60)
 ```
 
+## Полный сегмент для batch-распознавания
+
+Если приложение уже владеет полным PCM-сегментом, вызывайте batch API напрямую,
+не создавая искусственные чанки или лимит run.
+
+```python
+from lumivox_sttlab.gigaam import Gigaam
+
+batch = Gigaam("gigaam-v3-e2e-rnnt", GIGAAM_V3_DIR, quantization="int8")
+transcript = batch.recognize(pcm)  # моно PCM S16LE 16 кГц
+print(transcript.text, transcript.final, transcript.sample_end)
+```
+
+`recognize` проверяет PCM перед inference и возвращает финальный результат, в том числе
+для пустого входа. Ограничение размера приложения применяйте до вызова.
+
+## Потоковый GigaAM v4 и full-context
+
+```python
+from lumivox_sttlab.gigaam_v4 import GigaamV4
+
+model = GigaamV4("data/model/gigaam/v4_rnnt", device="cpu", head="e2e")
+streaming = model.streaming(future_context_ms=320)
+run = streaming.new_run(max_samples=16_000 * 30)
+try:
+    for pcm in pcm_chunks:  # чанки произвольного размера от приложения
+        for update in run.feed(pcm):
+            publish(update.text)  # накопительный снимок, не фрагмент для склейки
+    for update in run.finish():
+        publish(update.text)  # один финальный снимок, даже если текст не изменился
+except BaseException:
+    if run.outcome is None:
+        run.abort()
+    raise
+
+full_context = model.recognize(complete_pcm)
+```
+
+Явно выберите `head="raw"` или `"e2e"`; допустимы `future_context_ms` 160, 320,
+640. У каждого run независимое состояние encoder/decoder. Сохраняйте пробелы дельт
+и части слов; не обрезайте фрагменты, не объединяйте raw/e2e и не угадывайте границы.
+Full-context — отдельный контроль, а не гарантированная замена или улучшение качества.
+Используйте проверенный локальный checkpoint и соответствующий tokenizer.
 ## PCM, передаваемый приложением
 
 ```python

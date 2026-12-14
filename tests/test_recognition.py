@@ -12,11 +12,11 @@ from lumivox_sttlab.tone import Tone, ToneRun
 from lumivox_sttlab.gigaam import Gigaam
 from lumivox_sttlab._providers import DEFAULT_PROVIDERS, load_with_providers
 from lumivox_sttlab.recognition import (
-    Recognizer,
     RunOutcome,
     Transcript,
-    RecognitionRun,
+    BatchRecognizer,
     IntermediateOutput,
+    StreamingRecognizer,
     RecognitionCapabilities,
     _RunBase,
     feed_pcm,
@@ -26,8 +26,8 @@ DATA = Path(__file__).resolve().parents[1] / "data"
 
 
 def test_recognizer_capabilities_reject_incompatible_requirements() -> None:
-    tone: Recognizer = object.__new__(Tone)
-    gigaam: Recognizer = object.__new__(Gigaam)
+    tone: StreamingRecognizer = object.__new__(Tone)
+    gigaam: BatchRecognizer = object.__new__(Gigaam)
     assert tone.capabilities.intermediate is IntermediateOutput.COMPLETED_PHRASES
     assert not tone.capabilities.requires_complete_segment
     assert gigaam.capabilities.intermediate is IntermediateOutput.NONE
@@ -62,7 +62,7 @@ def test_revisable_partial_recognizer_contract_on_uneven_chunks_and_eof() -> Non
         def new_run(self, *, max_samples: int) -> PartialRun:
             return PartialRun(max_samples)
 
-    backend: Recognizer = PartialRecognizer()
+    backend: StreamingRecognizer = PartialRecognizer()
     backend.capabilities.require(intermediate=IntermediateOutput.REVISABLE_PARTIALS)
     with pytest.raises(ValueError, match="completed_phrases"):
         backend.capabilities.require(intermediate=IntermediateOutput.COMPLETED_PHRASES)
@@ -169,71 +169,25 @@ class _FakeAsr:
         return "sample"
 
 
-def test_batch_run_boundaries_and_empty_input() -> None:
+def test_batch_recognize_returns_final_snapshot_and_validates_pcm() -> None:
     runtime = object.__new__(Gigaam)
     runtime._asr = _FakeAsr()  # type: ignore[assignment]
-    backend: Recognizer = runtime
-    first: RecognitionRun = backend.new_run(max_samples=2)
-    assert backend.new_run(max_samples=1).outcome is None
-    assert first.feed(b"\x00\x01") == ()
-    assert first.feed(b"\x00\x01") == ()
-    result = first.finish()
-    assert first.outcome is RunOutcome.FINISHED
-    assert [(item.text, item.revision, item.sample_end, item.final) for item in result] == [("sample", 1, 2, True)]
-    with pytest.raises(RuntimeError):
-        first.feed(b"")
-
-    second = backend.new_run(max_samples=2)
-    assert second.finish()[0].text == ""
-    interrupted = backend.new_run(max_samples=2)
-    interrupted.feed(b"\x00\x00")
-    interrupted.abort()
-    assert interrupted.outcome is RunOutcome.ABORTED
-    with pytest.raises(RuntimeError):
-        interrupted.finish()
-    overflow = backend.new_run(max_samples=1)
-    with pytest.raises(OverflowError):
-        overflow.feed(b"\0\0\0\0")
-    assert overflow.outcome is RunOutcome.OVERFLOW
-    with pytest.raises(RuntimeError):
-        overflow.finish()
+    result = runtime.recognize(b"\x00\x01\x00\x01")
+    assert (result.text, result.revision, result.sample_end, result.final) == ("sample", 1, 2, True)
+    assert runtime.recognize(b"").text == ""
     with pytest.raises(ValueError):
-        backend.new_run(max_samples=0)
-    with pytest.raises(ValueError):
-        backend.new_run(max_samples=True)
-    with pytest.raises(ValueError):
-        backend.new_run(max_samples=2).feed(b"\0")
-    labeled = backend.new_run(max_samples=2)
-    with pytest.raises(ValueError):
-        labeled.feed(b"\0\0", speech=1)  # type: ignore[arg-type]
-    assert labeled.feed(b"\0\0", speech=False) == ()
-    assert labeled.feed(b"", speech=False) == ()  # a paused producer supplies no audio time
-    assert labeled.feed(b"\0\0", speech=True) == ()
-    assert labeled.finish()[0].sample_end == 2
+        runtime.recognize(b"\0")
 
 
-def test_batch_failure_releases_audio_and_keeps_original_exception() -> None:
+def test_batch_failure_preserves_original_exception() -> None:
     class BrokenAsr:
         def recognize(self, audio: object, *, sample_rate: int) -> str:
             raise LookupError("inference failed")
 
     runtime = object.__new__(Gigaam)
     runtime._asr = BrokenAsr()  # type: ignore[assignment]
-    failed = runtime.new_run(max_samples=3)
-    failed.feed(b"\0\0")
     with pytest.raises(LookupError, match="inference failed"):
-        failed.finish()
-    assert failed.outcome is RunOutcome.FAILED
-    assert failed._chunks == []
-    with pytest.raises(RuntimeError):
-        failed.feed(b"")
-    with pytest.raises(RuntimeError):
-        failed.abort()
-    assert failed.outcome is RunOutcome.FAILED
-
-    surviving = runtime.new_run(max_samples=1)
-    assert surviving.finish()[0].final
-    assert surviving.outcome is RunOutcome.FINISHED
+        runtime.recognize(b"\0\0")
 
 
 def test_tone_feed_and_flush_failures_release_state(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -313,15 +267,10 @@ def test_gigaam_batch_russian_and_english() -> None:
     russian = _pcm(DATA / "gigaam/example.wav")
     ctc = Gigaam("gigaam-v3-ctc", DATA / "gigaam/v3", quantization="int8")
     assert ctc.provider == "CPUExecutionProvider"
-    run = ctc.new_run(max_samples=len(russian) // 2)
-    for offset in range(0, len(russian), 1994):
-        assert not run.feed(russian[offset : offset + 1994])
-    assert run.finish()[0].text.startswith("ничьих не требуя похвал")
+    assert ctc.recognize(russian).text.startswith("ничьих не требуя похвал")
     if (DATA / "gigaam/v3/v3_e2e_rnnt_encoder.int8.onnx").exists():
         rnnt = Gigaam("gigaam-v3-e2e-rnnt", DATA / "gigaam/v3", quantization="int8")
-        second_run = rnnt.new_run(max_samples=len(russian) // 2)
-        second_run.feed(russian)
-        assert second_run.finish()[0].text == (
+        assert rnnt.recognize(russian).text == (
             "Ничьих не требуя похвал, Счастлив уж я надеждой сладкой, "
             "Что дева с трепетом любви Посмотрит, может быть, украдкой "
             "На песни грешные мои. У лукоморья дуб зелёный."
@@ -329,9 +278,7 @@ def test_gigaam_batch_russian_and_english() -> None:
     if (DATA / "gigaam/jfk.wav").exists() and (DATA / "gigaam/multilingual/multilingual_ctc.int8.onnx").exists():
         english = _pcm(DATA / "gigaam/jfk.wav")
         multi = Gigaam("gigaam-multilingual-ctc", DATA / "gigaam/multilingual", quantization="int8")
-        second = multi.new_run(max_samples=len(english) // 2)
-        second.feed(english)
-        assert "ask not what your country can do for you" in second.finish()[0].text
+        assert "ask not what your country can do for you" in multi.recognize(english).text
 
 
 @pytest.mark.model

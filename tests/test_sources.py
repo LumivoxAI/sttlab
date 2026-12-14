@@ -45,6 +45,17 @@ class _Recognizer:
         return run
 
 
+class _BatchRecognizer:
+    capabilities = RecognitionCapabilities(IntermediateOutput.NONE, True, True)
+
+    def __init__(self) -> None:
+        self.segments: list[bytes] = []
+
+    def recognize(self, pcm: bytes) -> Transcript:
+        self.segments.append(pcm)
+        return Transcript("batch", 1, len(pcm) // 2, True)
+
+
 def _write_wav(
     path: Path,
     pcm: bytes,
@@ -83,6 +94,16 @@ def test_run_wav_feeds_one_bounded_run_and_finishes_at_eof(tmp_path: Path) -> No
         events[-1].sample_end,
         events[-1].final,
     )
+
+
+def test_run_wav_uses_complete_segment_batch_api(tmp_path: Path) -> None:
+    path = tmp_path / "input.wav"
+    pcm = b"\0\0\1\0\2\0"
+    _write_wav(path, pcm)
+    recognizer = _BatchRecognizer()
+
+    assert run_wav(recognizer, path) == (Transcript("batch", 1, 3, True),)
+    assert recognizer.segments == [pcm]
 
 
 def test_run_wav_supports_empty_file(tmp_path: Path) -> None:

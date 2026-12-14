@@ -8,11 +8,12 @@ API STTlab синхронный и блокирующий. Формат ауди
 
 - `SAMPLE_RATE = 16_000`.
 - `RunOutcome(str, Enum)`: `FINISHED`, `ABORTED`, `FAILED`, `OVERFLOW`. Открытый run возвращает `None`.
-- `IntermediateOutput(str, Enum)`: `NONE`, `COMPLETED_PHRASES`, `REVISABLE_PARTIALS`.
+- `IntermediateOutput(str, Enum)`: `NONE`, `COMPLETED_PHRASES`, `REVISABLE_PARTIALS`, `APPEND_ONLY`.
 - Неизменяемый `RecognitionCapabilities(intermediate, requires_complete_segment, final_flush)`. Метод `require(*, intermediate=IntermediateOutput.NONE, final_flush=True) -> None` вызывает `ValueError`, если запрошенный тип промежуточного результата отличается или недоступен финальный flush. `NONE` не требует промежуточного результата.
 - Неизменяемый `Transcript(text, revision, sample_end, final, phrase_start=None, phrase_end=None)`: снимок текста; версия локальна run, `sample_end` — абсолютная позиция отсчёта, необязательные границы фразы заданы в секундах. `final=True` относится только к flush этого распознавателя при EOF.
 - Протокол `RecognitionRun`: `.outcome`; `feed(pcm: bytes, *, speech: bool=True) -> tuple[Transcript,...]`; `finish() -> tuple[Transcript,...]`; `abort() -> None`. Ввод последовательный, содержит полные 16-битные моноотсчёты и одну bool-метку на весь чанк. Метка не удаляет аудио из распознавания.
-- Протокол `Recognizer`: `.capabilities`; `new_run(*, max_samples: int) -> RecognitionRun`. Лимит — положительное число отсчётов 16 кГц. Run изолированы; вызовы одного run сериализуются.
+- Протокол `BatchRecognizer`: `.recognize(pcm: bytes) -> Transcript`; проверяет PCM и возвращает один финальный снимок, включая пустой текст для пустого ввода. Не нужны искусственные run/чанки/лимиты; лимит приложения применяется до inference.
+- Протокол `StreamingRecognizer`: `.capabilities`; `new_run(*, max_samples: int) -> RecognitionRun`. Лимит — положительное число отсчётов 16 кГц. Run изолированы; вызовы одного run сериализуются.
 - `feed_pcm(run, pcm: bytes, *, chunk_samples: int=1600) -> tuple[Transcript,...]`: передаёт буфер чанками указанного размера (последний может быть короче), все с `speech=True`; не завершает run. Размер должен быть положительным целым, bool запрещён.
 
 Backend-классы импортируются из подмодулей и не экспортируются из корневого пакета.
@@ -23,7 +24,11 @@ Backend-классы импортируются из подмодулей и н�
 
 ### `lumivox_sttlab.gigaam`
 
-`Gigaam(model: str, path: str | Path, *, quantization: str | None=None, providers: Sequence[str]=DEFAULT_PROVIDERS)`. `model` должен быть одним из `gigaam-v3-ctc`, `gigaam-v3-rnnt`, `gigaam-v3-e2e-ctc`, `gigaam-v3-e2e-rnnt`, `gigaam-multilingual-ctc`, `gigaam-multilingual-large-ctc`; `path` — существующий каталог onnx-asr. `.model` хранит имя модели, `.provider` — выбранный ONNX provider. Контракт: промежуточных результатов нет, нужен полный сегмент, есть финальный flush. `new_run(*, max_samples: int) -> GigaamRun`; `feed` сохраняет аудио и возвращает `()`, `finish` выполняет inference и выдаёт финальный транскрипт (для пустого входа также выдаётся пустой финальный результат). Автозагрузка отсутствует.
+`Gigaam(model: str, path: str | Path, *, quantization: str | None=None, providers: Sequence[str]=DEFAULT_PROVIDERS)`. `model` — один из поддерживаемых идентификаторов v3/multilingual; `path` — существующий каталог onnx-asr. `.model` хранит имя модели, `.provider` — выбранный ONNX provider. Реализует `BatchRecognizer`: `recognize(pcm)` проверяет PCM и возвращает одну финальную транскрипцию, включая пустой результат для пустого PCM. Run lifecycle и автозагрузка отсутствуют.
+
+### `lumivox_sttlab.gigaam_v4`
+
+`GigaamV4(path: str | Path, *, device: str, head: Literal["raw", "e2e"])` загружает локальный каталог pinned checkpoint v4 и tokenizer выбранной головы. `device` задаётся явно, `head` обязателен. `recognize(pcm)` выполняет full-context inference. `streaming(*, future_context_ms: int=160)` возвращает потоковый распознаватель с общими весами; допустимы 160, 320, 640 мс. Каждый `new_run(*, max_samples)` владеет отдельными frontend, encoder и decoder состояниями. Возможность `APPEND_ONLY` означает накопительные снимки из дельт выбранной головы; публикуются только непустые дельты, flush всегда выдаёт один финальный снимок. Дельты могут завершаться внутри слова; нельзя обрезать, нормализовать пробелы, угадывать границы слов или соединять головы. Streaming не равен full-context, future context не является измеренной задержкой. Установите `gigaam-v4`; upstream-пакет `gigaam` не используется.
 
 ### `lumivox_sttlab.smart_turn`
 

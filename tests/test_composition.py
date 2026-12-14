@@ -91,6 +91,13 @@ class FakeRecognizer:
         self.label = label
         self.finish_error = finish_error
         self.runs: list[FakeRun] = []
+        self.segments: list[bytes] = []
+
+    def recognize(self, pcm: bytes) -> Transcript:
+        self.segments.append(pcm)
+        if self.finish_error is not None:
+            raise self.finish_error
+        return Transcript("batch", 1, len(pcm) // 2, True)
 
     def new_run(self, *, max_samples: int) -> FakeRun:
         run = FakeRun(
@@ -210,7 +217,7 @@ def test_text_rule_activates_batch_only_after_explicit_finish_and_supersedes_str
     assert internal.selection.action == TextEndpointBatchPipeline.INTERNAL_BATCH_ACTION
     assert external.visibility is ActionVisibility.EXTERNAL
     assert external.selection.action == "request-endpoint"
-    assert not batch.runs
+    assert not batch.segments
     assert run.outcome is None
 
     # A request is not EOF; continued input is retained and processed.
@@ -224,7 +231,7 @@ def test_text_rule_activates_batch_only_after_explicit_finish_and_supersedes_str
     assert not recognition[0].selected_final
     assert recognition[1].selected_final
     assert recognition[1].supersedes == recognition[0].reference
-    assert bytes(batch.runs[0].pcm) == pcm_a + pcm_b
+    assert batch.segments == [pcm_a + pcm_b]
     assert run.retained_samples == 0
     assert run.outcome is RunOutcome.FINISHED
 
@@ -237,7 +244,7 @@ def test_unmatched_text_rule_skips_batch_and_selects_streaming_final() -> None:
     final = finished[-1]
     assert isinstance(final, RecognitionEvent)
     assert final.source == "streaming" and final.selected_final
-    assert not batch.runs
+    assert not batch.segments
 
 
 def test_composed_bounds_abort_and_interleaved_runs_are_isolated() -> None:

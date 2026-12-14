@@ -8,11 +8,12 @@ STTlab uses blocking Python APIs. The required audio representation is mono 16 k
 
 - `SAMPLE_RATE = 16_000`.
 - `RunOutcome(str, Enum)`: `FINISHED`, `ABORTED`, `FAILED`, `OVERFLOW`. A live run reports `None`.
-- `IntermediateOutput(str, Enum)`: `NONE`, `COMPLETED_PHRASES`, `REVISABLE_PARTIALS`.
+- `IntermediateOutput(str, Enum)`: `NONE`, `COMPLETED_PHRASES`, `REVISABLE_PARTIALS`, `APPEND_ONLY`.
 - `RecognitionCapabilities(intermediate, requires_complete_segment, final_flush)` is frozen. `require(*, intermediate=IntermediateOutput.NONE, final_flush=True) -> None` raises `ValueError` if an explicitly requested intermediate kind differs or final flush is unavailable. `NONE` makes no intermediate-output requirement.
 - Frozen `Transcript(text, revision, sample_end, final, phrase_start=None, phrase_end=None)`: a text snapshot; revision is local to the run, sample_end is an absolute run sample position, optional phrase offsets are seconds. `final=True` means EOF flush for this recognizer only.
 - `RecognitionRun` protocol: `.outcome`; `feed(pcm: bytes, *, speech: bool=True) -> tuple[Transcript, ...]`; `finish() -> tuple[Transcript, ...]`; `abort() -> None`. Feeds are ordered, contiguous, complete 16-bit mono samples with one bool speech label for each whole feed. Labels do not remove samples from recognition.
-- `Recognizer` protocol: `.capabilities`; `new_run(*, max_samples: int) -> RecognitionRun`. Bound is positive 16 kHz samples. Runs are isolated; calls to a given run must be serialized.
+- `BatchRecognizer` protocol: `.recognize(pcm: bytes) -> Transcript`; validates complete PCM and returns one final snapshot, including empty text for empty input. No synthetic run/chunk/bound is required; application caps belong before inference.
+- `StreamingRecognizer` protocol: `.capabilities`; `new_run(*, max_samples: int) -> RecognitionRun`. Bound is positive 16 kHz samples. Runs are isolated; calls to a given run must be serialized.
 - `feed_pcm(run, pcm: bytes, *, chunk_samples: int=1600) -> tuple[Transcript, ...]`: feeds the provided complete buffer in uniform-size chunks (last may be shorter), using `speech=True`; does not finish. `chunk_samples` must be a positive integer (bool is invalid).
 
 Concrete backends are imported from their modules, not re-exported by package root:
@@ -23,7 +24,11 @@ Concrete backends are imported from their modules, not re-exported by package ro
 
 ### `lumivox_sttlab.gigaam`
 
-`Gigaam(model: str, path: str | Path, *, quantization: str | None=None, providers: Sequence[str]=DEFAULT_PROVIDERS)`. `model` must be one of `gigaam-v3-ctc`, `gigaam-v3-rnnt`, `gigaam-v3-e2e-ctc`, `gigaam-v3-e2e-rnnt`, `gigaam-multilingual-ctc`, `gigaam-multilingual-large-ctc`; `path` is an existing onnx-asr model directory. `.model` preserves model name; `.provider` is selected ONNX provider. Declares no intermediate output, complete-segment requirement, final flush. `new_run(*, max_samples: int) -> GigaamRun`; feeds buffer audio and return `()`, finish performs inference and returns final transcript (including an empty final transcript for empty input). No automatic model download.
+`Gigaam(model: str, path: str | Path, *, quantization: str | None=None, providers: Sequence[str]=DEFAULT_PROVIDERS)`. `model` must be one of the listed v3/multilingual identifiers; `path` is an existing onnx-asr model directory. `.model` preserves model name; `.provider` is selected ONNX provider. Implements `BatchRecognizer`: `recognize(pcm)` validates PCM and returns one final transcript, including an empty transcript for empty PCM. It has no run lifecycle or automatic download.
+
+### `lumivox_sttlab.gigaam_v4`
+
+`GigaamV4(path: str | Path, *, device: str, head: Literal["raw", "e2e"])` loads a local pinned v4 checkpoint directory and tokenizer matching the selected head. `device` is explicit and `head` is mandatory. `recognize(pcm)` runs full-context batch inference. `streaming(*, future_context_ms: int=160)` returns a streaming recognizer sharing weights; supported contexts are 160, 320, and 640 ms. Each `new_run(*, max_samples)` owns independent frontend, encoder and decoder state. Its capability is `APPEND_ONLY`: cumulative snapshots formed from selected-head deltas; only nonempty deltas publish updates, and flush always emits one final snapshot. Deltas may end mid-word; no trimming, whitespace normalization, boundary inference or cross-head concatenation is performed. Streaming output is not equivalent to full-context output, and future context is not measured latency. Install `gigaam-v4`; no upstream `gigaam` runtime package is used.
 
 ### `lumivox_sttlab.smart_turn`
 

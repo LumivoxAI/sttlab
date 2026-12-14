@@ -40,7 +40,17 @@ Import `Tone` from `lumivox_sttlab.tone`. Construct `Tone(path, *, providers=("C
 
 T-one consumes incrementally and emits completed Russian phrases, not unfinished within-phrase partials (`IntermediateOutput.COMPLETED_PHRASES`, `requires_complete_segment=False`, `final_flush=True`). It resamples input internally from 16 kHz to 8 kHz, and flushes remaining audio at finish. It does not require KenLM/pyctcdecode. Each new run is necessary for independent audio; never reuse a run after finish or abort.
 
-## GigaAM: `Gigaam`
+## Batch versus streaming
+
+Batch backends implement `BatchRecognizer.recognize(pcm: bytes) -> Transcript`, validate PCM before inference, and return a final transcript for empty or nonempty input. Do not manufacture a bounded run, feed chunks, or impose a generic run limit on a segment the caller already owns. Applications enforce their own cap before inference. Streaming backends implement `StreamingRecognizer.new_run(*, max_samples=...)`; retain the bounded run lifecycle, abort, overflow and feed/finish semantics below. `feed_pcm` applies only to streaming runs.
+
+## GigaAM v3: `Gigaam`
+
+`Gigaam(model, path, *, quantization=None, providers=...)` is a batch recognizer for v3 and multilingual onnx-asr models. Migrate callers from `GigaamRun` to `recognize(pcm)`; preserve CTC availability and the existing model IDs. `run_wav` bounds the WAV before reading/recognition, then returns one transcript for batch backends; streaming WAV sources continue to feed and finish runs.
+
+## GigaAM v4: `GigaamV4`
+
+Load `GigaamV4(path, *, device, head="raw"|"e2e")` from `lumivox_sttlab.gigaam_v4`; path is the original pinned local model directory containing the verified checkpoint and selected head tokenizer. `recognize(pcm)` is full-context batch control. `streaming(*, future_context_ms=160|320|640)` shares immutable loaded weights while each `new_run` owns frontend/encoder/decoder state. Its `APPEND_ONLY` capability means cumulative snapshots: concatenate only nonempty selected-head deltas internally, publish each changed snapshot, preserve whitespace and partial words verbatim, append flush delta verbatim, and always emit exactly one final snapshot even if unchanged. Do not join heads or infer word boundaries. Future context is not latency. v4 uses the local native Torch implementation; do not install/import upstream `gigaam`.
 
 Import `Gigaam` from `lumivox_sttlab.gigaam`. Construct `Gigaam(model, path, *, quantization=None, providers=("CUDAExecutionProvider", "CPUExecutionProvider"))`; `path` is an existing onnx-asr-compatible model directory. Supported identifiers: `gigaam-v3-ctc`, `gigaam-v3-rnnt`, `gigaam-v3-e2e-ctc`, `gigaam-v3-e2e-rnnt`, `gigaam-multilingual-ctc`, `gigaam-multilingual-large-ctc`. No network access or automatic model download occurs. `provider` reports the selected ONNX provider.
 

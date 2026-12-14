@@ -28,6 +28,51 @@ A WAV longer than an explicit bound raises rather than silently truncating:
 transcripts = run_wav(recognizer, WAV_PATH, max_samples=16_000 * 60)
 ```
 
+## Complete-segment batch recognition
+
+When the application already owns a complete PCM segment, call the batch API directly;
+there is no reason to feed artificial chunks or set a framework run bound.
+
+```python
+from lumivox_sttlab.gigaam import Gigaam
+
+batch = Gigaam("gigaam-v3-e2e-rnnt", GIGAAM_V3_DIR, quantization="int8")
+transcript = batch.recognize(pcm)  # mono 16 kHz PCM S16LE bytes
+print(transcript.text, transcript.final, transcript.sample_end)
+```
+
+`recognize` validates PCM before inference and returns one final transcript, also for
+empty input. Apply an application-specific maximum size before calling it.
+
+## GigaAM v4 bounded streaming and full context
+
+```python
+from lumivox_sttlab.gigaam_v4 import GigaamV4
+
+model = GigaamV4("data/model/gigaam/v4_rnnt", device="cpu", head="e2e")
+streaming = model.streaming(future_context_ms=320)
+run = streaming.new_run(max_samples=16_000 * 30)
+try:
+    for pcm in pcm_chunks:  # irregular, application-provided PCM chunks
+        for update in run.feed(pcm):
+            publish(update.text)  # cumulative snapshot, not a fragment to join
+    for update in run.finish():
+        publish(update.text)  # one final snapshot, even if text is unchanged
+except BaseException:
+    if run.outcome is None:
+        run.abort()
+    raise
+
+full_context = model.recognize(complete_pcm)
+```
+
+Choose `head="raw"` or `head="e2e"` explicitly. Set `future_context_ms` to 160, 320,
+or 640. Each run has independent encoder/decoder state. Updates retain exact vendor
+delta whitespace and can contain incomplete words; do not strip fragments, join raw
+and e2e output, or infer word boundaries. Full-context output is a separate control,
+not a promised replacement or quality improvement. Provision the verified local
+checkpoint and matching tokenizer as described in [installation](installation.md).
+
 ## Consume application-provided PCM
 
 ```python

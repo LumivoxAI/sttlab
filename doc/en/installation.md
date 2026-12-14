@@ -32,7 +32,8 @@ itself, use [development setup](development.md), not a consumer Git install.
 | Extra | Enables / dependencies |
 | --- | --- |
 | `tone` | T-one resampling through `soxr>=0.5,<1` |
-| `gigaam` | GigaAM loading/recognition through `onnx-asr>=0.12,<0.13` |
+| `gigaam` | v3/multilingual GigaAM through `onnx-asr>=0.12,<0.13` |
+| `gigaam-v4` | native v4 streaming/full-context inference with `torch==2.10.0`, `torchaudio==2.10.0`, `sentencepiece` and `omegaconf` |
 | `smart-turn` | Pinned NumPy 2.3.3 and transformers 4.57.1 preprocessing |
 | `cpu` | `onnxruntime>=1.24.1,<1.26` |
 | `gpu` | `onnxruntime-gpu>=1.24.1,<1.26` |
@@ -43,6 +44,19 @@ Do not combine `cpu` and `gpu`, including through `--all-extras`: both provide
 `onnxruntime` and uv declares them incompatible. Pure contracts/rules need no
 model extras. Smart-turn pins preserve demonstrated preprocessing/score parity;
 newer dependencies are not automatically compatible.
+
+### GigaAM v4 local setup
+
+Install `gigaam-v4` separately; it does not install or use upstream `gigaam`.
+Provision the original pinned GigaAM v4 directory locally, including `v4_rnnt.ckpt`
+and the selected `v4_rnnt_raw_tokenizer.model` or `v4_rnnt_e2e_tokenizer.model`.
+The adapter verifies pinned hashes before checkpoint deserialization. Do not alter,
+convert, or substitute artifacts. For integration tests, set `STTLAB_V4_DIR` to
+that directory and optionally `STTLAB_V4_DEVICE` (`cpu` by default; `cuda` to
+exercise CUDA), then run `tests/test_gigaam_v4.py` in an environment with the extra
+and model files. A skipped model test is not evidence that inference works. Native
+v4 has no automatic downloads; serialize inference unless concurrency safety is
+independently established.
 
 ## CPU and CUDA
 
