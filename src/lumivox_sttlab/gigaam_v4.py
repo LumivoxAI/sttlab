@@ -8,23 +8,36 @@ from dataclasses import dataclass
 
 from .recognition import RunOutcome, Transcript, IntermediateOutput, RecognitionCapabilities, _RunBase, _validate_pcm
 
+_Mode = Literal["streaming", "batch", "both"]
+
 
 class GigaamV4:
-    """Full-context recognizer. Serialize calls including those through streaming views."""
+    """Load a fixed set of graphs. Serialize calls including those through streaming views."""
 
     capabilities = RecognitionCapabilities(
         intermediate=IntermediateOutput.NONE, requires_complete_segment=True, final_flush=True
     )
 
-    def __init__(self, path: str | Path, *, device: str, head: Literal["raw", "e2e"]) -> None:
+    def __init__(self, path: str | Path, *, device: str, head: Literal["raw", "e2e"], mode: _Mode = "both") -> None:
+        if mode not in ("streaming", "batch", "both"):
+            raise ValueError("mode must be streaming, batch or both")
         if head not in ("raw", "e2e"):
             raise ValueError("head must be raw or e2e")
         from ._v4_runtime import Runtime
 
-        self._runtime = Runtime(Path(path), device, head)
+        self._mode = mode
+        self._runtime = Runtime(Path(path), device, head, mode)
+        if mode == "streaming":
+            self.capabilities = GigaamV4Streaming.capabilities
+
+    @property
+    def mode(self) -> _Mode:
+        return self._mode
 
     def recognize(self, pcm: bytes) -> Transcript:
         """Decode one complete segment without streaming attention masks."""
+        if self.mode == "streaming":
+            raise RuntimeError("recognize() is disabled in streaming mode")
         _validate_pcm(pcm)
         return Transcript(self._runtime.full(pcm), revision=1, sample_end=len(pcm) // 2, final=True)
 
@@ -44,6 +57,8 @@ class GigaamV4Streaming:
     )
 
     def __post_init__(self) -> None:
+        if self._model.mode == "batch":
+            raise RuntimeError("streaming() is disabled in batch mode")
         if not isinstance(self.future_context_ms, int) or self.future_context_ms not in (160, 320, 640):
             raise ValueError("future_context_ms must be 160, 320 or 640")
 

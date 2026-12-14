@@ -69,7 +69,7 @@ def _audio(pcm: bytes | bytearray, count: int = -1) -> np.ndarray:
 
 
 class Runtime:
-    def __init__(self, path: Path, device: str, head: str) -> None:
+    def __init__(self, path: Path, device: str, head: str, mode: str) -> None:
         if device not in ("cpu", "cuda"):
             raise ValueError("device must be cpu or cuda")
         provider = "CPUExecutionProvider" if device == "cpu" else "CUDAExecutionProvider"
@@ -79,7 +79,11 @@ class Runtime:
         tokenizer = f"{head}_tokenizer.model"
         tokenizer_path = directory / f"{_PREFIX}{tokenizer}"
         _verified(tokenizer_path, _HASHES[tokenizer])
-        graphs = ("encoder", "stream_frontend", "stream_step", "advance", f"{head}_decoder", f"{head}_joint")
+        batch = mode != "streaming"
+        streaming = mode != "batch"
+        graphs = ["encoder", "advance"] if batch else []
+        if streaming:
+            graphs.extend(("stream_frontend", "stream_step", f"{head}_decoder", f"{head}_joint"))
         paths = {name: directory / f"{_PREFIX}{name}.onnx" for name in graphs}
         for name, file in paths.items():
             _verified(file, _HASHES[name])
@@ -105,13 +109,15 @@ class Runtime:
             session.disable_fallback()
             return session
 
-        self.encoder = load("encoder", encoder=True)
-        self.frontend = CachedGraph(load("stream_frontend", encoder=True), device, cache_start=2)
-        self.step = CachedGraph(load("stream_step", encoder=True), device, cache_start=5)
-        # Greedy decisions are sequential. Transfer encoded frames once, not logits per symbol.
-        self.advance = load("advance")
-        self.decoder = load(f"{head}_decoder")
-        self.joint = load(f"{head}_joint")
+        if batch:
+            self.encoder = load("encoder", encoder=True)
+            self.advance = load("advance")
+        if streaming:
+            self.frontend = CachedGraph(load("stream_frontend", encoder=True), device, cache_start=2)
+            self.step = CachedGraph(load("stream_step", encoder=True), device, cache_start=5)
+            # Greedy decisions are sequential. Transfer encoded frames once, not logits per symbol.
+            self.decoder = load(f"{head}_decoder")
+            self.joint = load(f"{head}_joint")
 
     def full(self, pcm: bytes) -> str:
         if len(pcm) < 2 * _WINDOW:

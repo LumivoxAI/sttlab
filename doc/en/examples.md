@@ -67,7 +67,36 @@ or 640. Each run has independent encoder/decoder state. Updates retain exact ven
 delta whitespace and can contain incomplete words; do not strip fragments, join raw
 and e2e output, or infer word boundaries. Full-context output is a separate control,
 not a promised replacement or quality improvement. Provision the verified local
-checkpoint and matching tokenizer as described in [installation](installation.md).
+ONNX graphs and matching tokenizer as described in [installation](installation.md).
+
+## Provision only the selected GigaAM v4 path
+
+When the application needs only one operation, select the matching mode so the other graph set is not opened or required. Keep just the assets listed below in the model directory; retain the selected head's tokenizer in either case.
+
+```python
+from lumivox_sttlab.gigaam_v4 import GigaamV4
+
+stream_model = GigaamV4(V4_DIR, device="cuda", head="e2e", mode="streaming")
+print(stream_model.mode, stream_model.capabilities)
+stream = stream_model.streaming(future_context_ms=320)
+run = stream.new_run(max_samples=16_000 * 30)
+for offset in range(0, len(complete_pcm), 640):
+    for update in run.feed(complete_pcm[offset:offset + 640]):
+        print(update.text)
+final, = run.finish()
+print(final.text)
+```
+
+In a separate batch-only deployment:
+
+```python
+from lumivox_sttlab.gigaam_v4 import GigaamV4
+
+batch_model = GigaamV4(V4_DIR, device="cuda", head="e2e", mode="batch")
+transcript = batch_model.recognize(complete_pcm)
+```
+
+Streaming-only requires `stream_frontend`, `stream_step`, `e2e_decoder`, `e2e_joint`, and `v4_rnnt_dynamic_e2e_tokenizer.model`; batch-only requires `encoder`, `advance`, and that tokenizer. Use `raw_decoder`/`raw_joint` and the raw tokenizer instead for `head="raw"`. `both` (the default) requires both sets. Calls to disabled operations raise `RuntimeError`; there is no lazy load or fallback. Do not construct `batch_model` in a streaming-only deployment or vice versa.
 
 ## Consume application-provided PCM
 

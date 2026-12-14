@@ -66,7 +66,36 @@ full_context = model.recognize(complete_pcm)
 640. У каждого run независимое состояние encoder/decoder. Сохраняйте пробелы дельт
 и части слов; не обрезайте фрагменты, не объединяйте raw/e2e и не угадывайте границы.
 Full-context — отдельный контроль, а не гарантированная замена или улучшение качества.
-Используйте проверенный локальный checkpoint и соответствующий tokenizer.
+Используйте проверенные локальные ONNX-графы и соответствующий токенизатор.
+
+## Подготовка только выбранного пути GigaAM v4
+
+Если приложению нужен только один способ распознавания, задайте соответствующий режим, чтобы второй набор графов не открывался и не требовался. Оставьте в каталоге только перечисленные файлы; tokenizer выбранной головы нужен в обоих режимах.
+
+```python
+from lumivox_sttlab.gigaam_v4 import GigaamV4
+
+stream_model = GigaamV4(V4_DIR, device="cuda", head="e2e", mode="streaming")
+print(stream_model.mode, stream_model.capabilities)
+stream = stream_model.streaming(future_context_ms=320)
+run = stream.new_run(max_samples=16_000 * 30)
+for offset in range(0, len(complete_pcm), 640):
+    for update in run.feed(complete_pcm[offset:offset + 640]):
+        print(update.text)
+final, = run.finish()
+print(final.text)
+```
+
+В отдельном развёртывании только для batch:
+
+```python
+from lumivox_sttlab.gigaam_v4 import GigaamV4
+
+batch_model = GigaamV4(V4_DIR, device="cuda", head="e2e", mode="batch")
+transcript = batch_model.recognize(complete_pcm)
+```
+
+Streaming-only требует `stream_frontend`, `stream_step`, `e2e_decoder`, `e2e_joint` и `v4_rnnt_dynamic_e2e_tokenizer.model`; batch-only требует `encoder`, `advance` и этот tokenizer. Для `head="raw"` используйте `raw_decoder`/`raw_joint` и raw tokenizer. Режим `both` (по умолчанию) требует оба набора. Вызов недоступной операции приводит к `RuntimeError`; ленивой загрузки и fallback нет. Не создавайте `batch_model` в streaming-only окружении и наоборот.
 
 ## PCM, передаваемый приложением
 

@@ -50,6 +50,11 @@ _PACKETS = {
 _TAIL = {160: (" я жду", ", я жду."), 320: (" я жду", "вай, я жду."), 640: (" я жду", ". Давай, я жду.")}
 
 
+def test_invalid_mode_rejected_before_loading(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="mode"):
+        GigaamV4(tmp_path, device="cpu", head="raw", mode=cast(Literal["both"], "auto"))
+
+
 def test_invalid_head_rejected_before_loading(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="head"):
         GigaamV4(tmp_path, device="cpu", head=cast(Literal["raw"], "both"))
@@ -74,7 +79,10 @@ def test_invalid_device_and_local_bundle(tmp_path: Path) -> None:
 
 @pytest.mark.model
 @pytest.mark.parametrize("head", ["raw", "e2e"])
-def test_onnx_trace_and_independent_runs(head: Literal["raw", "e2e"]) -> None:
+@pytest.mark.parametrize("mode", ["both", "streaming", "batch"])
+def test_onnx_trace_and_independent_runs(
+    tmp_path: Path, head: Literal["raw", "e2e"], mode: Literal["both", "streaming", "batch"]
+) -> None:
     root = os.getenv("STTLAB_V4_DIR")
     if not root:
         pytest.skip("set STTLAB_V4_DIR to the local v4_rnnt directory")
@@ -85,14 +93,61 @@ def test_onnx_trace_and_independent_runs(head: Literal["raw", "e2e"]) -> None:
         pcm = cast(bytes, wav.readframes(wav.getnframes()))
     samples = len(pcm) // 2
     idx = int(head == "e2e")
-    model = GigaamV4(root, device=os.getenv("STTLAB_V4_DEVICE", "cpu"), head=head)
-    assert model.recognize(pcm) == Transcript(_FULL[idx], 1, samples, True)
-    with pytest.raises(ValueError):
-        model.recognize(b"x")
+    device = os.getenv("STTLAB_V4_DEVICE", "cpu")
+    directory = tmp_path / "onnx"
+    directory.mkdir()
+    prefix = "v4_rnnt_dynamic_"
+    batch = ["encoder", "advance"]
+    stream = ["stream_frontend", "stream_step", f"{head}_decoder", f"{head}_joint"]
+    required = batch + stream if mode == "both" else batch if mode == "batch" else stream
+    for name in [f"{head}_tokenizer.model", *(f"{graph}.onnx" for graph in required)]:
+        asset = directory / (prefix + name)
+        asset.symlink_to(Path(root).resolve() / "onnx" / asset.name)
+    if head == "raw":
+        # Excluded graphs may be corrupt, not just absent.
+        for graph in set(batch + stream) - set(required):
+            (directory / f"{prefix}{graph}.onnx").write_bytes(b"corrupt")
+    first = directory / f"{prefix}{required[0]}.onnx"
+    target = first.readlink()
+    first.unlink()
+    with pytest.raises(FileNotFoundError, match=first.name):
+        GigaamV4(tmp_path, device=device, head=head, mode=mode)
+    first.write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match=f"SHA-256: {first.name}"):
+        GigaamV4(tmp_path, device=device, head=head, mode=mode)
+    first.unlink()
+    first.symlink_to(target)
+    if mode == "both" and head == "raw":
+        model = GigaamV4(tmp_path, device=device, head=head)
+    else:
+        model = GigaamV4(tmp_path, device=device, head=head, mode=mode)
+    assert model.mode == mode
+    if mode == "streaming":
+        assert model.capabilities == model.streaming(future_context_ms=320).capabilities
+        for audio in (b"", pcm):
+            with pytest.raises(RuntimeError, match="recognize.*streaming"):
+                model.recognize(audio)
+    else:
+        assert model.capabilities.requires_complete_segment
+        assert model.recognize(pcm) == Transcript(_FULL[idx], 1, samples, True)
+        with pytest.raises(ValueError):
+            model.recognize(b"x")
+        for size in (0, 1, 319, 320, 997):
+            assert model.recognize(pcm[: size * 2]) == Transcript("", 1, size, True)
+    if mode == "batch":
+        with pytest.raises(RuntimeError, match="streaming.*batch"):
+            model.streaming(future_context_ms=320)
+    else:
+        _check_streams(model, pcm, idx)
+    if mode != "streaming":
+        assert model.recognize(bytes(32000)).text == ""
+        assert model.recognize(pcm).text == _FULL[idx]
+
+
+def _check_streams(model: GigaamV4, pcm: bytes, idx: int) -> None:
+    samples = len(pcm) // 2
     with pytest.raises(ValueError):
         model.streaming(future_context_ms=200)
-    for size in (0, 1, 319, 320, 997):
-        assert model.recognize(pcm[: size * 2]) == Transcript("", 1, size, True)
 
     views = {ms: model.streaming(future_context_ms=ms) for ms in _PACKETS}
     runs = {ms: view.new_run(max_samples=samples) for ms, view in views.items()}
@@ -145,5 +200,3 @@ def test_onnx_trace_and_independent_runs(head: Literal["raw", "e2e"]) -> None:
         assert limited.outcome is RunOutcome.OVERFLOW
         with pytest.raises(RuntimeError):
             limited.finish()
-    assert model.recognize(bytes(32000)).text == ""
-    assert model.recognize(pcm).text == _FULL[idx]

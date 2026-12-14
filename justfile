@@ -41,6 +41,14 @@ typecheck:
 test:
     uv run --all-extras --no-extra {{other}} pytest
 
+# Check the pinned raw/e2e traces in all loading modes (cpu or cuda).
+v4-test root device:
+    @STTLAB_V4_DIR={{quote(root)}} STTLAB_V4_DEVICE={{quote(device)}} uv run --offline --locked --extra gigaam-v4 --extra {{quote(ort)}} pytest -o addopts= tests/test_gigaam_v4.py
+
+# Compare fresh processes on the same six seconds of speech.
+v4-bench root device wav:
+    @STTLAB_V4_DIR={{quote(root)}} OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 uv run --offline --locked --extra gigaam-v4 --extra {{quote(ort)}} python .agent/research/v4_modes_bench.py {{quote(device)}} {{quote(wav)}}
+
 # Offline Pipecat v3.2 CPU score for one mono 16 kHz PCM16 WAV.
 smart-turn model wav:
     @uv run --offline --locked --no-dev --extra smart-turn --extra {{quote(ort)}} python doc/llm/lumivox-sttlab/scripts/smart_turn_wav.py {{quote(model)}} {{quote(wav)}}

@@ -6,7 +6,7 @@ STTlab (`lumivox-sttlab`) is an embeddable Python library for speech recognition
 turn signals and configurable trigger rules. Load models once; use complete-segment
 `recognize(pcm)` for batch backends or create an independent bounded run for streaming.
 
-- **GigaAM:** dynamic ONNX Runtime v4 for streaming and full-context recognition;
+- **GigaAM:** dynamic ONNX Runtime v4 for streaming, full-context recognition, or either path alone;
   two multilingual ONNX CTC variants for batch recognition.
 - **Turn components:** sample-time silence tracking, attributed scores, pure rules,
   a local CPU Smart Turn v3.2 acoustic scorer and an optional LiveKit Agents
@@ -35,7 +35,7 @@ download weights. With the [dynamic v4 graphs and e2e tokenizer](doc/en/installa
 from lumivox_sttlab import run_wav
 from lumivox_sttlab.gigaam_v4 import GigaamV4
 
-model = GigaamV4("/models/gigaam/v4_rnnt", device="cpu", head="e2e")
+model = GigaamV4("/models/gigaam/v4_rnnt", device="cpu", head="e2e", mode="streaming")
 recognizer = model.streaming(future_context_ms=320)
 for transcript in run_wav(recognizer, "recording.wav", max_samples=16_000 * 25):
     print(transcript.text)
@@ -48,7 +48,7 @@ For a complete PCM segment already held by the application, batch recognizers us
 `recognize(pcm)` directly and return one final `Transcript`; no manual run, chunking,
 or size bound is needed. The caller must enforce any application cap before inference.
 GigaAM v4 is optional (`gigaam-v4` plus `cpu` or `gpu`), uses local ONNX graphs and a tokenizer, and
-requires explicit `head="raw"` or `head="e2e"`; see [installation](doc/en/installation.md)
+requires explicit `head="raw"` or `head="e2e"`. Use `mode="streaming"` or `mode="batch"` to require only that path's assets; the default `mode="both"` preserves existing behavior. See [installation](doc/en/installation.md)
 and [examples](doc/en/examples.md).
 
 ## Documentation

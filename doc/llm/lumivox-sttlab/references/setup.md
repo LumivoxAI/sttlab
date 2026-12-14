@@ -15,7 +15,16 @@ uv run python -c 'import onnxruntime as ort; print(ort.__version__, ort.get_avai
 For CUDA replace `cpu` with `gpu` in the dependency, set `STTLAB_V4_DEVICE=cuda`, and supply the driver, CUDA 12 and cuDNN 9 libraries on the loader path for ORT GPU 1.25.1. GPU builds also supply the CPU provider for both turn scorers. Do not mix wheels, even through application dependencies. A listed CUDA provider does not guarantee successful initialization or placement of every node. V4 requires the selected device; never retry implicitly on CPU.
 
 For application-managed PyPI CUDA libraries, call `onnxruntime.preload_dlls(directory="")` before constructing models instead of setting the loader path. `device="cuda"` targets the encoder and streaming frontend; NumPy audio features and greedy decoding stay on CPU. Cache tensors remain on the encoder device between packets.
-Reuse the pinned dynamic FP32 export: pass the **parent** of `onnx/`. Keep `onnx/v4_rnnt_dynamic_*.onnx` (encoder, stream_frontend, stream_step, advance, raw_decoder, raw_joint, e2e_decoder, e2e_joint), matching `v4_rnnt_dynamic_{raw,e2e}_tokenizer.model` and export metadata together. The library verifies pinned files, never downloads or exports. Do not pass a checkpoint, fixed-context graph or an unrelated bundle. Select `raw` or `e2e` per instance.
+
+Pass the **parent** of `onnx/`. Deploy the pinned dynamic FP32 export, not a checkpoint or fixed-context graph. For `head` equal to `raw` or `e2e`, keep `onnx/v4_rnnt_dynamic_{head}_tokenizer.model` and the following `onnx/v4_rnnt_dynamic_{graph}.onnx` files:
+
+| `mode` | Graph names |
+| --- | --- |
+| `streaming` | `stream_frontend`, `stream_step`, `{head}_decoder`, `{head}_joint` |
+| `batch` | `encoder`, `advance` |
+| `both` (default) | Union of the two rows |
+
+Only those files are required; export JSON/YAML is not read. A full export works in any mode. STTlab verifies the selected files before session creation; it never downloads or exports. `FileNotFoundError` names a missing file; `ValueError` with `SHA-256` names a mismatched one.
 
 If absent, provision once in an isolated environment (Bash, Linux x86-64, Python 3.13, several GiB free). Start with **no** `onnx/` in the destination. Do not install export dependencies in the application. The [exporter](../scripts/export_v4.py) checks publisher input hashes before loading.
 

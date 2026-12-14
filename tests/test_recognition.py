@@ -9,7 +9,7 @@ import pytest
 import onnxruntime as ort
 
 from lumivox_sttlab.gigaam import Gigaam
-from lumivox_sttlab.gigaam_v4 import GigaamV4
+from lumivox_sttlab.gigaam_v4 import GigaamV4Streaming
 from lumivox_sttlab._providers import DEFAULT_PROVIDERS, load_with_providers
 from lumivox_sttlab.recognition import (
     RunOutcome,
@@ -26,19 +26,19 @@ DATA = Path(__file__).resolve().parents[1] / "data"
 
 
 def test_recognizer_capabilities_reject_incompatible_requirements() -> None:
-    stream: StreamingRecognizer = object.__new__(GigaamV4).streaming(future_context_ms=320)
+    stream = GigaamV4Streaming.capabilities
     batch: BatchRecognizer = object.__new__(Gigaam)
-    assert not stream.capabilities.requires_complete_segment
+    assert not stream.requires_complete_segment
     assert batch.capabilities.intermediate is IntermediateOutput.NONE
     assert batch.capabilities.requires_complete_segment
-    for backend in (stream, batch):
-        backend.capabilities.require()
-        assert backend.capabilities.final_flush
-    stream.capabilities.require(intermediate=IntermediateOutput.APPEND_ONLY)
+    for capabilities in (stream, batch.capabilities):
+        capabilities.require()
+        assert capabilities.final_flush
+    stream.require(intermediate=IntermediateOutput.APPEND_ONLY)
     with pytest.raises(ValueError, match="append_only"):
         batch.capabilities.require(intermediate=IntermediateOutput.APPEND_ONLY)
     with pytest.raises(ValueError, match="revisable_partials"):
-        stream.capabilities.require(intermediate=IntermediateOutput.REVISABLE_PARTIALS)
+        stream.require(intermediate=IntermediateOutput.REVISABLE_PARTIALS)
     with pytest.raises(ValueError, match="flush"):
         RecognitionCapabilities(IntermediateOutput.NONE, True, False).require()
 

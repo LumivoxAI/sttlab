@@ -1,8 +1,10 @@
 # Recognition
 
-## GigaAM v4: one model, two independent modes
+## GigaAM v4: two independent recognition paths
 
-Use the environment from [setup](setup.md). Select `head="e2e"` for formatted text (case, punctuation, possibly digits) or `head="raw"` for unformatted recognition. Neither guarantees verbatim dictation. Pick one head per loaded model; never combine their output. `device="cpu"` or `device="cuda"` is explicit. `GigaamV4` is a batch recognizer; its `.streaming(future_context_ms=...)` returns a streaming view sharing the same weights. Choose 160, 320 or 640 ms. This is future context, not chunk size, endpoint delay or time to first text.
+Use the environment and graph subsets from [setup](setup.md). Select `head="e2e"` for formatted text (case, punctuation, possibly digits) or `head="raw"` for unformatted recognition. Neither guarantees verbatim dictation. Pick one head per loaded model; never combine their output. `device="cpu"` or `device="cuda"` is explicit.
+
+`GigaamV4(path, *, device, head, mode="both")` fixes graph loading for the lifetime of the instance. Use `mode="streaming"` for `.streaming(...)` alone or `mode="batch"` for full-context `.recognize(pcm)` alone. Default `"both"` loads separate encoders, without scheduling a second pass. A disabled operation raises `RuntimeError` immediately; invalid mode raises `ValueError` before asset access. Check read-only `.mode`, not method presence. Streaming-only capabilities are `APPEND_ONLY`, `requires_complete_segment=False`, `final_flush=True`; otherwise the model describes batch recognition. Use the streaming view to start runs. Its sessions are reused across 160, 320 and 640 ms contexts; future context is not chunk size, endpoint delay or time to first text.
 
 ### Consumer smoke check
 
@@ -44,6 +46,8 @@ for result in (batch, final):
 ```
 
 Compare both texts with what was said, especially names, negation, amounts and units. They need not match each other. The nonblank assertion is for known speech only. Silence, empty input or very short input can legitimately yield blank text. A stream may emit nothing until `finish()`.
+
+For a minimal deployment set the matching `mode` in the constructor, omit the disabled path and check only the enabled result. With streaming-only, even `model.recognize(b"")` must raise `RuntimeError`; with batch-only, `model.streaming(future_context_ms=320)` must raise before audio arrives.
 
 ### Live integration
 

@@ -42,9 +42,11 @@ Install only the model families you use, plus **exactly one** runtime extra for
 ONNX components. Base installation has NumPy 2.x but no inference runtime.
 Do not combine `cpu` and `gpu`, including through `--all-extras`: both provide
 `onnxruntime` and uv declares them incompatible. Pure contracts/rules need no
-model extras. 
+model extras.
 
 ### GigaAM v4 local setup
+
+Streaming-only needs `stream_frontend`, `stream_step` and the selected head's decoder/joint; batch-only needs `encoder` and `advance`. Both need the selected tokenizer, not export metadata. The default `both` needs both graph sets. For repository checks use a full export with both heads: `just v4-test <model-root> <device>` and `just v4-bench <model-root> <device> <wav>` (at least six seconds of mono PCM16 at 16 kHz). Set `STTLAB_ORT=gpu` for the GPU build.
 
 Pass the `v4_rnnt` directory containing `onnx/` with dynamic FP32 graphs and tokenizers. [Provision and verify](../llm/lumivox-sttlab/references/setup.md#gigaam-v4) separately from the application. Neither `.ckpt` nor fixed-context graphs work at runtime. Set `STTLAB_V4_DIR` and `STTLAB_V4_DEVICE=cpu` or `cuda` for model tests.
 
