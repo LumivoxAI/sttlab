@@ -5,8 +5,8 @@ default:
 
 # Create or synchronize the complete local development environment.
 postclone:
-    uv venv --python /usr/bin/python3 --system-site-packages
-    uv sync --python /usr/bin/python3 --all-groups --extra tone --extra gigaam --extra cpu
+    cd "$(uv workspace dir)" && uv venv --allow-existing --python /usr/bin/python3 --system-site-packages
+    uv sync --python /usr/bin/python3 --all-packages --all-groups --all-extras --no-extra gpu
 
 # Synchronize the default project and development dependencies.
 sync:

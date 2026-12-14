@@ -1,3 +1,4 @@
+from .sources import run_wav
 from .recognition import (
     Recognizer,
     RunOutcome,
@@ -16,4 +17,5 @@ __all__ = [
     "RunOutcome",
     "Transcript",
     "feed_pcm",
+    "run_wav",
 ]

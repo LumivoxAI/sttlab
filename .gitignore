@@ -8,3 +8,4 @@ build/
 dist/
 data/
 *.egg-info/
+/src/tmp/

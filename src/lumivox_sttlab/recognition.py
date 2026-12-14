@@ -169,11 +169,15 @@ def feed_pcm(run: RecognitionRun, pcm: bytes, *, chunk_samples: int = 1600) -> t
     This is a convenience for recordings without VAD. It does not decode a file
     format; callers supply raw PCM. An empty buffer produces no feed calls.
     """
-    if isinstance(chunk_samples, bool) or not isinstance(chunk_samples, int) or chunk_samples <= 0:
-        raise ValueError("chunk_samples must be a positive integer")
+    _validate_chunk_samples(chunk_samples)
     if not isinstance(pcm, bytes) or len(pcm) % 2:
         raise ValueError("expected complete mono PCM S16LE samples as bytes")
     events: list[Transcript] = []
     for offset in range(0, len(pcm), chunk_samples * 2):
         events.extend(run.feed(pcm[offset : offset + chunk_samples * 2], speech=True))
     return tuple(events)
+
+
+def _validate_chunk_samples(chunk_samples: int) -> None:
+    if isinstance(chunk_samples, bool) or not isinstance(chunk_samples, int) or chunk_samples <= 0:
+        raise ValueError("chunk_samples must be a positive integer")
