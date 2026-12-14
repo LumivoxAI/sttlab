@@ -8,9 +8,9 @@ STTlab is an embeddable synchronous component library, not a server, microphone 
 
 ```python
 from lumivox_sttlab import run_wav
-from lumivox_sttlab.tone import Tone
+from lumivox_sttlab.gigaam_v4 import GigaamV4
 
-recognizer = Tone("models/tone/model.onnx")  # an external, compatible ONNX artifact
+recognizer = GigaamV4("models/gigaam/v4_rnnt", device="cpu", head="e2e").streaming(future_context_ms=320)
 updates = run_wav(recognizer, "recordings/utterance.wav", chunk_samples=1600)
 for update in updates:
     print(update.text, update.final, update.sample_end)
@@ -23,9 +23,9 @@ The caller supplies the model and recording paths. WAV input must be uncompresse
 After a gap or dropped chunk, abort and start a fresh run. The recognizer cannot detect a missing sample from bytes alone. Split chunks at every speech-label change; waiting between calls never advances silence.
 
 ```python
-from lumivox_sttlab.tone import Tone
+from lumivox_sttlab.gigaam_v4 import GigaamV4
 
-recognizer = Tone("models/tone/model.onnx")  # externally provided artifact
+recognizer = GigaamV4("models/gigaam/v4_rnnt", device="cpu", head="e2e").streaming(future_context_ms=320)
 run = recognizer.new_run(max_samples=16_000 * 20)
 try:
     # pcm is supplied by the embedding application, already mono PCM S16LE at 16 kHz
@@ -46,18 +46,17 @@ except BaseException:
 
 `run.outcome` is `None` while open, then `RunOutcome.FINISHED`, `ABORTED`, `FAILED`, or `OVERFLOW`. `finish()` flushes final audio; `abort()` discards an interrupted run and does not publish a final transcript. Calls after termination raise `RuntimeError`. In the concrete recognizers, malformed PCM or a non-bool speech label raises `ValueError` without advancing or terminating the run; overflow raises `OverflowError` and terminates with `OVERFLOW`. Inference errors propagate unchanged and terminate with `FAILED`.
 
-`recognizer.capabilities` is a `RecognitionCapabilities(intermediate, requires_complete_segment, final_flush)` declaration. Call `capabilities.require(intermediate=..., final_flush=True)` before connecting a component that requires a particular kind of early output or final flush. `IntermediateOutput.NONE`, `COMPLETED_PHRASES`, and `REVISABLE_PARTIALS` are distinct: completed phrases are not revisable partial text. `NONE` requests no intermediate kind. Final flush means the recognizer emits a final result at run EOF; it does not mean another separate recognizer cannot later replace/select a result.
+`recognizer.capabilities` is a `RecognitionCapabilities(intermediate, requires_complete_segment, final_flush)` declaration. Call `capabilities.require(intermediate=..., final_flush=True)` before connecting a component that requires a particular kind of early output or final flush. `IntermediateOutput.NONE` and `REVISABLE_PARTIALS` are distinct; `NONE` requests no intermediate kind. Final flush means the recognizer emits a final result at run EOF; it does not mean another separate recognizer cannot later replace/select a result.
 
-A frozen `Transcript` has `text`, run-local positive `revision`, `sample_end` (absolute position from run start), `final`, and optional `phrase_start`/`phrase_end` time offsets. Treat intermediate revisions as snapshots; consumers should not assume append-only text unless their chosen backend's declared output semantics justify that. The synchronous API reports transcripts/events, not confidence values, VAD, device capture, or a full turn-taking policy.
+A frozen `Transcript` has `text`, run-local positive `revision`, `sample_end` (absolute position from run start), and `final`. Treat intermediate revisions as snapshots; consumers should not assume append-only text unless their chosen backend's declared output semantics justify that. The synchronous API reports transcripts/events, not confidence values, VAD, device capture, or a full turn-taking policy.
 
 ## Backend choices
 
-- `Tone(path, *, providers=DEFAULT_PROVIDERS)` (`lumivox_sttlab.tone`) loads a caller-provided T-one-compatible ONNX file. It declares completed-phrase intermediate output, accepts streaming feeds, and flushes at finish. It resamples 16 kHz input to 8 kHz, uses upstream left/right padding, and returns cumulative completed-phrase text; it does not promise unfinished-phrase partials. Install the `tone` extra and one ONNX Runtime provider extra.
-- `Gigaam(model, path, *, quantization=None, providers=DEFAULT_PROVIDERS)` (`lumivox_sttlab.gigaam`) loads a local onnx-asr model directory for v3/multilingual models. It is batch-only: call `recognize(pcm)` to validate and infer one complete segment, receiving one final transcript (empty input is valid). No run, chunking or bound is needed; enforce application limits before calling. Install `gigaam` and one ONNX Runtime extra.
-- `GigaamV4(path, *, device, head)` (`lumivox_sttlab.gigaam_v4`) loads local v4 checkpoint/tokenizer files with explicit `device` and `head="raw"` or `"e2e"`. Call `recognize(pcm)` for full-context recognition, or `streaming(future_context_ms=160|320|640)` and create bounded independent runs. V4 emits cumulative `APPEND_ONLY` snapshots from nonempty selected-head deltas (including unfinished words); flush appends its delta verbatim and always returns one final snapshot. No token trimming, whitespace cleanup or head mixing. Install optional `gigaam-v4` (Torch 2.10.0, torchaudio 2.10.0, SentencePiece and OmegaConf), not upstream GigaAM. No automatic download; future context is not measured latency.
-- `SmartTurn(path, *, source, model="smart-turn-v3.1", configuration=None, providers=DEFAULT_PROVIDERS)` (`lumivox_sttlab.smart_turn`) is a blocking score producer, not a recognizer or endpoint decision. `score(pcm, *, sample_start, sample_end, event_id)` scores the latest 8 seconds, left-padding short inputs and left-truncating long ones; the reported acoustic score range reflects real supplied audio. The artifact and exact ONNX tensor contract must be compatible. Install `smart-turn` and one ONNX Runtime extra. Caller owns retained audio, invocation policy, thresholds and silence/VAD gating; serialize calls unless runtime-specific concurrent safety has been separately established.
+- `Gigaam(model, path, *, quantization=None, providers=DEFAULT_PROVIDERS)` (`lumivox_sttlab.gigaam`) loads a local onnx-asr model directory for either multilingual CTC variant. It is batch-only: call `recognize(pcm)` to validate and infer one complete segment, receiving one final transcript (empty input is valid). No run, chunking or bound is needed; enforce application limits before calling. Install `gigaam` and one ONNX Runtime extra.
+- `GigaamV4(path, *, device, head)` (`lumivox_sttlab.gigaam_v4`) loads local v4 ONNX graphs + tokenizer files with explicit `device` and `head="raw"` or `"e2e"`. Call `recognize(pcm)` for full-context recognition, or `streaming(future_context_ms=160|320|640)` and create bounded independent runs. V4 emits cumulative `APPEND_ONLY` snapshots from nonempty selected-head deltas (including unfinished words); flush appends its delta verbatim and always returns one final snapshot. No token trimming, whitespace cleanup or head mixing. Install optional `gigaam-v4` plus `cpu` or `gpu`, not upstream GigaAM. No automatic download; future context is not measured latency.
+- `SmartTurn(path, *, threads=1)` (`lumivox_sttlab.smart_turn`) is a blocking CPU-only raw score producer. `score(pcm) -> float` scores the latest eight seconds of current-turn mono 16 kHz PCM S16LE, left-zero-padding short input and keeping the latest eight seconds of long input. It requires `bytes`; non-bytes or malformed/empty input raises `TypeError`/`ValueError`, missing files raise `FileNotFoundError`, and an incorrect SHA-256 raises `ValueError`. Install `smart-turn,cpu`; calls block and should be serialized. Keep current-turn audio, including real silence, re-score after continuation and discard stale results. No download, VAD, timer or endpoint policy is included.
 
-By default, unavailable CUDA or a failed CUDA initialization leads to a CPU attempt. Check `.provider` or require CUDA with `providers=["CUDAExecutionProvider"]`. These implementations require externally supplied artifacts and compatible runtime dependencies; they do not establish validated turnkey presets or general accuracy/latency guarantees.
+Only multilingual CTC adapters try CPU by default if CUDA is unavailable or fails to initialize. V4 uses the explicit ONNX Runtime device without fallback. For CTC, check `.provider` or require CUDA with `providers=["CUDAExecutionProvider"]`. These implementations require externally supplied artifacts and compatible runtime dependencies; they do not establish validated turnkey presets or general accuracy/latency guarantees.
 
 ## Turn observations and deterministic rules
 

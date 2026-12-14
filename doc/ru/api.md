@@ -8,9 +8,9 @@ API STTlab синхронный и блокирующий. Формат ауди
 
 - `SAMPLE_RATE = 16_000`.
 - `RunOutcome(str, Enum)`: `FINISHED`, `ABORTED`, `FAILED`, `OVERFLOW`. Открытый run возвращает `None`.
-- `IntermediateOutput(str, Enum)`: `NONE`, `COMPLETED_PHRASES`, `REVISABLE_PARTIALS`, `APPEND_ONLY`.
+- `IntermediateOutput(str, Enum)`: `NONE`, `REVISABLE_PARTIALS`, `APPEND_ONLY`.
 - Неизменяемый `RecognitionCapabilities(intermediate, requires_complete_segment, final_flush)`. Метод `require(*, intermediate=IntermediateOutput.NONE, final_flush=True) -> None` вызывает `ValueError`, если запрошенный тип промежуточного результата отличается или недоступен финальный flush. `NONE` не требует промежуточного результата.
-- Неизменяемый `Transcript(text, revision, sample_end, final, phrase_start=None, phrase_end=None)`: снимок текста; версия локальна run, `sample_end` — абсолютная позиция отсчёта, необязательные границы фразы заданы в секундах. `final=True` относится только к flush этого распознавателя при EOF.
+- Неизменяемый `Transcript(text, revision, sample_end, final)`: снимок текста; версия локальна run, `sample_end` — абсолютная позиция отсчёта run. `final=True` относится только к flush этого распознавателя при EOF.
 - Протокол `RecognitionRun`: `.outcome`; `feed(pcm: bytes, *, speech: bool=True) -> tuple[Transcript,...]`; `finish() -> tuple[Transcript,...]`; `abort() -> None`. Ввод последовательный, содержит полные 16-битные моноотсчёты и одну bool-метку на весь чанк. Метка не удаляет аудио из распознавания.
 - Протокол `BatchRecognizer`: `.recognize(pcm: bytes) -> Transcript`; проверяет PCM и возвращает один финальный снимок, включая пустой текст для пустого ввода. Не нужны искусственные run/чанки/лимиты; лимит приложения применяется до inference.
 - Протокол `StreamingRecognizer`: `.capabilities`; `new_run(*, max_samples: int) -> RecognitionRun`. Лимит — положительное число отсчётов 16 кГц. Run изолированы; вызовы одного run сериализуются.
@@ -18,25 +18,21 @@ API STTlab синхронный и блокирующий. Формат ауди
 
 Backend-классы импортируются из подмодулей и не экспортируются из корневого пакета.
 
-### `lumivox_sttlab.tone`
-
-`Tone(path: str | Path, *, providers: Sequence[str]=DEFAULT_PROVIDERS)`. `path` — существующий совместимый ONNX-артефакт T-one. `.capabilities`: завершённые фразы / streaming / финальный flush; `.provider` — выбранный ONNX provider. `new_run(*, max_samples: int) -> ToneRun`. `ToneRun` реализует API recognition run. Накопительные транскрипты завершённых фраз могут содержать `phrase_start`/`phrase_end`; незавершённые частичные фразы не гарантируются.
-
 ### `lumivox_sttlab.gigaam`
 
-`Gigaam(model: str, path: str | Path, *, quantization: str | None=None, providers: Sequence[str]=DEFAULT_PROVIDERS)`. `model` — один из поддерживаемых идентификаторов v3/multilingual; `path` — существующий каталог onnx-asr. `.model` хранит имя модели, `.provider` — выбранный ONNX provider. Реализует `BatchRecognizer`: `recognize(pcm)` проверяет PCM и возвращает одну финальную транскрипцию, включая пустой результат для пустого PCM. Run lifecycle и автозагрузка отсутствуют.
+`Gigaam(model: str, path: str | Path, *, quantization: str | None=None, providers: Sequence[str]=DEFAULT_PROVIDERS)`. `model` — `gigaam-multilingual-ctc` или `gigaam-multilingual-large-ctc`; `path` — существующий каталог onnx-asr. `.model` хранит имя модели, `.provider` — выбранный ONNX provider. Реализует `BatchRecognizer`: `recognize(pcm)` проверяет PCM и возвращает одну финальную транскрипцию, включая пустой результат для пустого PCM. Run lifecycle и автозагрузка отсутствуют.
 
 ### `lumivox_sttlab.gigaam_v4`
 
-`GigaamV4(path: str | Path, *, device: str, head: Literal["raw", "e2e"])` загружает локальный каталог pinned checkpoint v4 и tokenizer выбранной головы. `device` задаётся явно, `head` обязателен. `recognize(pcm)` выполняет full-context inference. `streaming(*, future_context_ms: int=160)` возвращает потоковый распознаватель с общими весами; допустимы 160, 320, 640 мс. Каждый `new_run(*, max_samples)` владеет отдельными frontend, encoder и decoder состояниями. Возможность `APPEND_ONLY` означает накопительные снимки из дельт выбранной головы; публикуются только непустые дельты, flush всегда выдаёт один финальный снимок. Дельты могут завершаться внутри слова; нельзя обрезать, нормализовать пробелы, угадывать границы слов или соединять головы. Streaming не равен full-context, future context не является измеренной задержкой. Установите `gigaam-v4`; upstream-пакет `gigaam` не используется.
+`GigaamV4(path: str | Path, *, device: str, head: Literal["raw", "e2e"])` загружает локальный набор динамических ONNX-графов v4 и tokenizer выбранной головы. `device` задаётся явно, `head` обязателен. `recognize(pcm)` выполняет full-context inference. `streaming(*, future_context_ms: int)` возвращает потоковый распознаватель с общими весами; допустимы 160, 320, 640 мс. Каждый `new_run(*, max_samples)` владеет отдельными frontend, encoder и decoder состояниями. Возможность `APPEND_ONLY` означает накопительные снимки из дельт выбранной головы; публикуются только непустые дельты, flush всегда выдаёт один финальный снимок. Дельты могут завершаться внутри слова; нельзя обрезать, нормализовать пробелы, угадывать границы слов или соединять головы. Streaming не равен full-context, future context не является измеренной задержкой. Установите `gigaam-v4`; upstream-пакет `gigaam` не используется.
 
 ### `lumivox_sttlab.smart_turn`
 
-`SmartTurn(path: str | Path, *, source: str, model: str="smart-turn-v3.1", configuration: str | None=None, providers: Sequence[str]=DEFAULT_PROVIDERS)`. Нужен существующий ONNX-файл, непустой source/model и, если задана, непустая configuration. `.source`, `.provenance`, `.provider` идентифицируют producer, модель/конфигурацию и provider.
+`SmartTurn(path: str | Path, *, threads: int=1)`. Загружает локальную модель Smart Turn v3.2 CPU INT8 с проверкой SHA-256. `score(pcm: bytes) -> float` возвращает исходный score завершения. Ввод — моно PCM S16LE 16 кГц; оцениваются последние восемь секунд с upstream Whisper preprocessing, короткий ввод дополняется нулями слева. Не-bytes вызывает `TypeError`; пустой или нечётный PCM — `ValueError`; отсутствующий файл — `FileNotFoundError`; неверный SHA-256 — `ValueError`. Вызов блокирующий; сериализуйте обращения. Модель не хранит состояние реплики или идентификаторы событий.
 
-`score(pcm: bytes, *, sample_start: int, sample_end: int, event_id: int) -> AcousticScore`. Требуются полные PCM-отсчёты, неотрицательный диапазон, где `sample_end - sample_start == len(pcm)//2`, и положительный event ID. Оцениваются последние 8 секунд; короткий ввод дополняется нулями слева, избыток обрезается слева. Возвращаемый `sample_start=max(input_start, input_end-128000)`, `sample_end` равен концу ввода. Результат — исходный выход модели, а не калиброванная вероятность или решение об endpoint. Вызов блокирующий.
+### `lumivox_sttlab.livekit_turn`
 
-По умолчанию сначала пробуется CUDA, затем CPU. Передайте непустую последовательность имён, не строку. Недоступные провайдеры пропускаются, при ошибке инициализации пробуется следующий. Если нет доступных кандидатов, возникает `ValueError`; если ни один не запустился — `RuntimeError` с последней ошибкой в `__cause__`.
+`Multilingual(snapshot_dir)` — синхронная CPU-модель только для LiveKit Agents. `score(messages: Sequence[tuple[str, str]]) -> float` принимает упорядоченные пары (роль, текст); `threshold(language: str) -> float | None` читает порог из локальных данных. Последовательно вызывайте вне цикла событий. Адаптация SDK и политика завершения остаются в приложении.
 
 ## WAV-источник (`lumivox_sttlab.sources`; корневой пакет)
 

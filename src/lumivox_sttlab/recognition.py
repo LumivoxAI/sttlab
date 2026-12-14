@@ -25,7 +25,6 @@ class IntermediateOutput(str, Enum):
     """Kind of text available before finish; these kinds are not interchangeable."""
 
     NONE = "none"
-    COMPLETED_PHRASES = "completed_phrases"
     REVISABLE_PARTIALS = "revisable_partials"
     APPEND_ONLY = "append_only"
 
@@ -42,7 +41,7 @@ class RecognitionCapabilities:
         """Reject a pipeline requirement the recognizer cannot fulfill.
 
         NONE requests no early text; the other kinds require an exact match.
-        A revisable partial is not a guaranteed completed phrase, or vice versa.
+        A revisable partial is not an append-only snapshot.
         """
         if not isinstance(intermediate, IntermediateOutput):
             raise ValueError("intermediate must be an IntermediateOutput")
@@ -65,8 +64,6 @@ class Transcript:
     revision: int
     sample_end: int
     final: bool
-    phrase_start: float | None = None
-    phrase_end: float | None = None
 
 
 class RecognitionRun(Protocol):
@@ -152,17 +149,13 @@ class _RunBase:
     def _fail(self) -> None:
         self._terminate(RunOutcome.FAILED)
 
-    def _output(
-        self, text: str, *, final: bool, phrase_start: float | None = None, phrase_end: float | None = None
-    ) -> Transcript:
+    def _output(self, text: str, *, final: bool) -> Transcript:
         self.revision += 1
         return Transcript(
             text=text,
             revision=self.revision,
             sample_end=self.sample_end,
             final=final,
-            phrase_start=phrase_start,
-            phrase_end=phrase_end,
         )
 
     def abort(self) -> None:

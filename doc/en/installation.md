@@ -9,7 +9,7 @@ Supported project environment: Linux, CPython 3.13 or 3.14. Install
 then add the Git dependency:
 
 ```sh
-uv add 'lumivox-sttlab[tone,gigaam,smart-turn,cpu] @ git+https://github.com/LumivoxAI/sttlab.git@master'
+uv add 'lumivox-sttlab[gigaam,gigaam-v4,smart-turn,cpu] @ git+https://github.com/LumivoxAI/sttlab.git@master'
 ```
 
 Equivalent entry in the consuming application's `pyproject.toml` (merge with
@@ -18,7 +18,7 @@ existing dependencies), followed by `uv sync`:
 ```toml
 [project]
 dependencies = [
-    "lumivox-sttlab[tone,gigaam,smart-turn,cpu] @ git+https://github.com/LumivoxAI/sttlab.git@master",
+    "lumivox-sttlab[gigaam,gigaam-v4,smart-turn,cpu] @ git+https://github.com/LumivoxAI/sttlab.git@master",
 ]
 ```
 
@@ -31,10 +31,10 @@ itself, use [development setup](development.md), not a consumer Git install.
 
 | Extra | Enables / dependencies |
 | --- | --- |
-| `tone` | T-one resampling through `soxr>=0.5,<1` |
-| `gigaam` | v3/multilingual GigaAM through `onnx-asr>=0.12,<0.13` |
-| `gigaam-v4` | native v4 streaming/full-context inference with `torch==2.10.0`, `torchaudio==2.10.0`, `sentencepiece` and `omegaconf` |
-| `smart-turn` | Pinned NumPy 2.3.3 and transformers 4.57.1 preprocessing |
+| `gigaam` | both multilingual ONNX CTC variants through `onnx-asr>=0.12,<0.13` |
+| `gigaam-v4` | Dynamic FP32 ONNX graphs and SentencePiece |
+| `smart-turn` | NumPy preprocessing, no additional dependencies |
+| `livekit-turn` | Local tiktoken tokenizer; application supplies Agents SDK |
 | `cpu` | `onnxruntime>=1.24.1,<1.26` |
 | `gpu` | `onnxruntime-gpu>=1.24.1,<1.26` |
 
@@ -42,25 +42,15 @@ Install only the model families you use, plus **exactly one** runtime extra for
 ONNX components. Base installation has NumPy 2.x but no inference runtime.
 Do not combine `cpu` and `gpu`, including through `--all-extras`: both provide
 `onnxruntime` and uv declares them incompatible. Pure contracts/rules need no
-model extras. Smart-turn pins preserve demonstrated preprocessing/score parity;
-newer dependencies are not automatically compatible.
+model extras. 
 
 ### GigaAM v4 local setup
 
-Install `gigaam-v4` separately; it does not install or use upstream `gigaam`.
-Provision the original pinned GigaAM v4 directory locally, including `v4_rnnt.ckpt`
-and the selected `v4_rnnt_raw_tokenizer.model` or `v4_rnnt_e2e_tokenizer.model`.
-The adapter verifies pinned hashes before checkpoint deserialization. Do not alter,
-convert, or substitute artifacts. For integration tests, set `STTLAB_V4_DIR` to
-that directory and optionally `STTLAB_V4_DEVICE` (`cpu` by default; `cuda` to
-exercise CUDA), then run `tests/test_gigaam_v4.py` in an environment with the extra
-and model files. A skipped model test is not evidence that inference works. Native
-v4 has no automatic downloads; serialize inference unless concurrency safety is
-independently established.
+Pass the `v4_rnnt` directory containing `onnx/` with dynamic FP32 graphs and tokenizers. [Provision and verify](../llm/lumivox-sttlab/references/setup.md#gigaam-v4) separately from the application. Neither `.ckpt` nor fixed-context graphs work at runtime. Set `STTLAB_V4_DIR` and `STTLAB_V4_DEVICE=cpu` or `cuda` for model tests.
 
 ## CPU and CUDA
 
-Constructors default to `providers=("CUDAExecutionProvider", "CPUExecutionProvider")`.
+V4 requires the selected device. Both turn scorers use the CPU provider even in the GPU build. Only CTC constructors default to `providers=("CUDAExecutionProvider", "CPUExecutionProvider")`.
 They try available providers in order, falling back after an initialization
 failure. Pass `providers=["CPUExecutionProvider"]` to force CPU or
 `providers=["CUDAExecutionProvider"]` to require CUDA without library-level CPU
@@ -91,10 +81,6 @@ mkdir -p data
 HF_HOME="$PWD/data/hf-home" uv run --with huggingface-hub python - <<'PY'
 from huggingface_hub import hf_hub_download, snapshot_download
 
-hf_hub_download(
-    "t-tech/T-one", "model.onnx",
-    revision="106f3b0b32a9e107eb613312e4ebc61ff3d53926", local_dir="data/tone",
-)
 snapshot_download(
     "istupakov/gigaam-multilingual-ctc-onnx",
     revision="458860e1983aef670dd9795fb6af603c82767d5d",
@@ -102,24 +88,24 @@ snapshot_download(
     local_dir="data/gigaam/multilingual",
 )
 hf_hub_download(
-    "pipecat-ai/smart-turn-v3", "smart-turn-v3.1-cpu.onnx",
-    revision="f766f81d3cfdf7737ac64aad813d91bbfd56bf93", local_dir="data/smart-turn",
+    "pipecat-ai/smart-turn-v3", "smart-turn-v3.2-cpu.onnx",
+    local_dir="data/smart-turn",
 )
 PY
 ```
 
-Use these paths with the [examples](examples.md). For v3 Russian GigaAM, a
-studied snapshot is `istupakov/gigaam-v3-onnx` at
-`322c3b29492673eb7d0b434bfa9dfb8653e34d02`; choose the matching `config.json`,
-vocabulary and model files for the exact model ID and quantization. RNNT needs
-encoder/decoder/joint files, and large fp32 artifacts may require external
-`.onnx.data` files. Do not mix model families or rename a quantized file to
+Use these paths with the [examples](examples.md). For multilingual CTC, use the matching
+`config.json`, vocabulary and ONNX files for the exact model ID and quantization.
+Large FP32 artifacts may require external `.onnx.data` files. Do not mix model families or rename a quantized file to
 pretend it is an unquantized artifact. See [API model selection](api.md).
 
-T-one's studied model SHA-256 is
-`707e4a282d5036304a0b8603ad83945840c3075f53c49911ef88c19bcc5a7d52`;
-smart-turn CPU's is
-`fb68d55c2d542ce79e44b12013bfd571e90df8594ab096d757198e851b0c6594`.
+Smart Turn v3.2 uses `smart-turn-v3.2-cpu.onnx`, SHA-256
+`2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f`.
+Download it explicitly from `pipecat-ai/smart-turn-v3`; constructors do not fetch
+it. The scorer uses the upstream eight-second Whisper preprocessing, CPU only.
+
+For Multilingual install `livekit-turn` and one runtime. Only inside LiveKit Agents: [license, local snapshot and Silero GPU conflict](../llm/lumivox-sttlab/references/setup.md#livekit-agents-only). The application supplies the SDK and Silero.
+
 Research feasibility does not establish model quality on your recordings.
 
 ## Audio preparation and troubleshooting
@@ -131,14 +117,14 @@ with FFmpeg (optional external tool):
 ffmpeg -i input.flac -ac 1 -ar 16000 -c:a pcm_s16le recording.wav
 ```
 
-- Missing optional module: install the corresponding model extra and one runtime.
+- Missing optional module: install the model extra; only ONNX models need `cpu` or `gpu`.
 - Missing file or incompatible tensors: check artifact family, full snapshot and
   the explicit path; importing the library does not populate that directory.
 - CUDA unavailable: inspect native libraries and available providers; force CUDA
   when CPU fallback would invalidate your deployment requirement.
 - WAV rejected: check channel count, sample rate, PCM encoding and 16-bit width.
-- No early text: GigaAM is batch-only; T-one emits completed phrases, not live
-  partial words. Always call `finish()` at EOF.
+- No early text: multilingual CTC models are batch-only. Use v4 `streaming` for partial
+  words or `recognize` for full-context inference. Finish streams at EOF.
 - `OverflowError`: size a deliberate bound or segment outside STTlab; do not
   retry feeding the terminated run.
 

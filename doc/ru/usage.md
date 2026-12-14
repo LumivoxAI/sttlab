@@ -8,9 +8,9 @@ STTlab — встраиваемая синхронная библиотека к
 
 ```python
 from lumivox_sttlab import run_wav
-from lumivox_sttlab.tone import Tone
+from lumivox_sttlab.gigaam_v4 import GigaamV4
 
-recognizer = Tone("models/tone/model.onnx")  # совместимый внешний ONNX-файл
+recognizer = GigaamV4("models/gigaam/v4_rnnt", device="cpu", head="e2e").streaming(future_context_ms=320)
 updates = run_wav(recognizer, "recordings/utterance.wav", chunk_samples=1600)
 for update in updates:
     print(update.text, update.final, update.sample_end)
@@ -23,9 +23,9 @@ for update in updates:
 При потере чанка или разрыве потока вызовите `abort()` и начните новый запуск. По байтам распознаватель не обнаружит пропуск. Разделяйте звук при каждой смене метки речи: ожидание между вызовами не увеличивает длительность тишины.
 
 ```python
-from lumivox_sttlab.tone import Tone
+from lumivox_sttlab.gigaam_v4 import GigaamV4
 
-recognizer = Tone("models/tone/model.onnx")  # артефакт предоставляется приложением
+recognizer = GigaamV4("models/gigaam/v4_rnnt", device="cpu", head="e2e").streaming(future_context_ms=320)
 run = recognizer.new_run(max_samples=16_000 * 20)
 try:
     # pcm уже передан приложением: моно PCM S16LE 16 кГц
@@ -46,18 +46,17 @@ except BaseException:
 
 `run.outcome` равен `None`, пока run открыт, затем одному из `RunOutcome.FINISHED`, `ABORTED`, `FAILED`, `OVERFLOW`. `finish()` обрабатывает остаток аудио; `abort()` отбрасывает прерванный run без финального текста. Вызовы после завершения вызывают `RuntimeError`. В реализованных распознавателях некорректный PCM или speech не типа bool вызывает `ValueError`, не продвигая и не завершая run. Переполнение вызывает `OverflowError` и завершает run с `OVERFLOW`; ошибка inference передаётся без изменения и завершает run с `FAILED`.
 
-`recognizer.capabilities` — объявление `RecognitionCapabilities(intermediate, requires_complete_segment, final_flush)`. До подключения компонента можно вызвать `capabilities.require(intermediate=..., final_flush=True)`. `IntermediateOutput.NONE`, `COMPLETED_PHRASES` и `REVISABLE_PARTIALS` — разные контракты: завершённые фразы не равны исправляемым частичным результатам. `NONE` не требует промежуточного текста. `final_flush` означает финальный результат на EOF этого распознавателя; отдельный последующий распознаватель всё ещё может выбрать другой результат.
+`recognizer.capabilities` — объявление `RecognitionCapabilities(intermediate, requires_complete_segment, final_flush)`. До подключения компонента можно вызвать `capabilities.require(intermediate=..., final_flush=True)`. `IntermediateOutput.NONE` и `REVISABLE_PARTIALS` — разные контракты; `NONE` не требует промежуточного текста. `final_flush` означает финальный результат при EOF этого распознавателя; другой распознаватель позднее может заменить или выбрать результат.
 
-Неизменяемый `Transcript` содержит `text`, положительный run-локальный `revision`, `sample_end` (абсолютная позиция отсчёта от начала run), `final` и необязательные `phrase_start`/`phrase_end` в секундах. Считайте промежуточные версии снимками; не полагайтесь на добавление текста в конец, если это не следует из объявленного контракта конкретного backend. API передаёт транскрипты/события, но не значения уверенности, VAD, захват устройства или готовую политику очередности реплик.
+Неизменяемый `Transcript` содержит `text`, положительный run-локальный `revision`, `sample_end` (абсолютная позиция отсчёта от начала run) и `final`. Считайте промежуточные версии снимками; не полагайтесь на добавление текста в конец, если это не следует из объявленного контракта конкретного backend. API передаёт транскрипты/события, но не значения уверенности, VAD, захват устройства или готовую политику очередности реплик.
 
 ## Backend-компоненты
 
-- `Tone(path, *, providers=DEFAULT_PROVIDERS)` (`lumivox_sttlab.tone`) загружает предоставленный приложением совместимый ONNX T-one-файл. Объявляет выдачу завершённых фраз, потоковый ввод и финальный flush. Ресемплирует 16 кГц в 8 кГц, использует дополнение по алгоритму upstream и возвращает накопительный текст завершённых фраз; незавершённые частичные фразы не обещаны. Нужны extra `tone` и один extra ONNX Runtime.
-- `Gigaam(model, path, *, quantization=None, providers=DEFAULT_PROVIDERS)` (`lumivox_sttlab.gigaam`) загружает локальный onnx-asr для v3/multilingual. Это batch API: `recognize(pcm)` проверяет и распознаёт полный сегмент, возвращая финальную транскрипцию (пустой ввод допустим). Не нужны run, чанки или лимит; примените лимит приложения заранее. Установите `gigaam` и один ONNX Runtime extra.
-- `GigaamV4(path, *, device, head)` (`lumivox_sttlab.gigaam_v4`) загружает локальные checkpoint/tokenizer с явными `device` и `head="raw"` или `"e2e"`. `recognize(pcm)` запускает full-context; `streaming(future_context_ms=160|320|640)` создаёт потоковый backend с независимыми ограниченными run. V4 выдаёт накопительные снимки `APPEND_ONLY` по непустым дельтам выбранной головы, включая части слов; flush дословно добавляет дельту и всегда возвращает один финальный снимок. Не обрезайте токены, не очищайте пробелы, не смешивайте головы. Установите `gigaam-v4` (Torch 2.10.0, torchaudio 2.10.0, SentencePiece, OmegaConf), не upstream GigaAM. Автозагрузки нет; future context не является измеренной задержкой.
-- `SmartTurn(path, *, source, model="smart-turn-v3.1", configuration=None, providers=DEFAULT_PROVIDERS)` (`lumivox_sttlab.smart_turn`) — блокирующий компонент оценки, не распознаватель и не решение об endpoint. `score(pcm, *, sample_start, sample_end, event_id)` оценивает последние 8 секунд, дополняя короткий ввод нулями слева или отбрасывая лишнее слева; возвращённый диапазон учитывает только реальные отсчёты. ONNX-файл и его тензорный контракт должны быть совместимы. Нужны extras `smart-turn` и ONNX Runtime. Приложение отвечает за буфер, момент вызова, пороги и VAD/тишину; сериализуйте вызовы, если безопасность параллельного доступа не подтверждена отдельно.
+- `Gigaam(model, path, *, quantization=None, providers=DEFAULT_PROVIDERS)` (`lumivox_sttlab.gigaam`) загружает локальный onnx-asr для одного из двух мультиязычных вариантов CTC. Это batch API: `recognize(pcm)` проверяет и распознаёт полный сегмент, возвращая финальную транскрипцию (пустой ввод допустим). Не нужны run, чанки или лимит; примените лимит приложения заранее. Установите `gigaam` и один ONNX Runtime extra.
+- `GigaamV4(path, *, device, head)` (`lumivox_sttlab.gigaam_v4`) загружает локальные ONNX-графы и токенизатор с явными `device` и `head="raw"` или `"e2e"`. `recognize(pcm)` запускает full-context; `streaming(future_context_ms=160|320|640)` создаёт потоковый backend с независимыми ограниченными run. V4 выдаёт накопительные снимки `APPEND_ONLY` по непустым дельтам выбранной головы, включая части слов; flush дословно добавляет дельту и всегда возвращает один финальный снимок. Не обрезайте токены, не очищайте пробелы, не смешивайте головы. Установите `gigaam-v4` и `cpu` или `gpu`, не upstream GigaAM. Автозагрузки нет; future context не является измеренной задержкой.
+- `SmartTurn(path, *, threads=1)` (`lumivox_sttlab.smart_turn`) — блокирующий CPU-only scorer. `score(pcm) -> float` оценивает последние восемь секунд текущей реплики в PCM S16LE 16 кГц; короткий ввод дополняется нулями слева. Требуются `bytes`; другой тип вызывает `TypeError`, пустой или нечётный ввод — `ValueError`, отсутствующий файл — `FileNotFoundError`, неверный SHA-256 — `ValueError`. Установите `smart-turn,cpu`; сериализуйте вызовы. Приложение хранит звук с реальной тишиной, повторно оценивает после продолжения и отбрасывает устаревшие результаты. Нет загрузки модели, VAD, таймера или политики endpoint.
 
-Если CUDA недоступна или её инициализация завершилась ошибкой, по умолчанию библиотека пробует CPU. Проверяйте `.provider` или требуйте CUDA явно: `providers=["CUDAExecutionProvider"]`. Артефакты должны быть предоставлены отдельно; библиотека не устанавливает готовые проверенные пресеты и не обещает общие показатели качества/задержки.
+Только CTC-модели по умолчанию пробуют CPU, если CUDA недоступна или не инициализируется. V4 использует указанное устройство ONNX Runtime без автоматического переключения. Для CTC проверяйте `.provider` или требуйте CUDA явно: `providers=["CUDAExecutionProvider"]`. Артефакты должны быть предоставлены отдельно; библиотека не устанавливает готовые проверенные пресеты и не обещает общие показатели качества/задержки.
 
 ## Наблюдения реплик и детерминированные правила
 

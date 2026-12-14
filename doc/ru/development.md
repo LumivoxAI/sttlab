@@ -12,18 +12,7 @@ just --list
 just postclone
 ```
 
-`postclone` определяет корень uv workspace, создаёт или повторно использует его
-`.venv` с системным Python и system-site packages, синхронизирует все пакеты
-workspace и группы зависимостей, а также extras STTlab `tone`, `gigaam`,
-`smart-turn`, `cpu`. Версия системного Python должна поддерживаться проектом.
-Это соглашение подходит и соседним библиотекам с системными Python bindings;
-самому STTlab GStreamer и PipeWire не требуются.
-
-В полном Lumivox workspace родительский `pyproject.toml` включает `sttlab`
-вместе с `core`, `devicelab`, `linklab`. Корневые `override-dependencies =
-["lumivox-core"]` и `lumivox-core = { workspace = true }` заменяют Git-зависимость
-Core локальными editable-исходниками. Используются корневые `uv.lock` и `.venv`.
-Запускайте команды STTlab из `sttlab/`, чтобы проверки относились к этому проекту.
+`postclone` создаёт окружение workspace с системным Python и system-site packages. В общем GPU-workspace Lumivox перед рецептами задайте `export STTLAB_ORT=gpu`: корневой override исключает CPU-пакет из-за зависимости Silero. Для команд uv ниже замените `--extra cpu` на `--extra gpu`. Используются общие lock и локальный Core. Для чистой CPU-проверки используйте отдельный checkout вне workspace.
 
 Если склонирован только STTlab, он становится самостоятельным uv-проектом.
 Объявленная зависимость `lumivox-core @ git+https://github.com/LumivoxAI/core.git@master`
@@ -31,9 +20,7 @@ Core локальными editable-исходниками. Используют�
 ручная правка путей не нужны. Lock закрепляет конкретный commit; обновление
 изменяемой ветки выполняйте явно: `uv lock --upgrade-package lumivox-core`.
 
-Рецепт использует `--all-extras --no-extra gpu`, включая extras соседних пакетов. Не используйте `--all-extras` без исключения: `cpu` и `gpu` конфликтуют, поскольку оба
-устанавливают модуль `onnxruntime`. Для CUDA используйте отдельное окружение с
-GPU extra и совместимыми native-библиотеками; `just postclone`/`just test` выбирают CPU.
+По умолчанию `just test` и `just postclone` выбирают CPU. Не совмещайте обе сборки ONNX Runtime.
 
 ## Команды
 
@@ -44,20 +31,20 @@ GPU extra и совместимыми native-библиотеками; `just pos
 | `just fmt` / `just fmt_check` | Форматирование / проверка формата Ruff |
 | `just lint` / `just lint_fix` | Проверка Ruff / исправление замечаний |
 | `just typecheck` | Строгий mypy для библиотеки и тестов |
-| `just test` | CPU extras распознавания; по умолчанию тесты без `model` |
+| `just test` | Все модели, один runtime; по умолчанию тесты без `model` |
 | `just precommit` | Формат, lint, типы, тесты и lock |
 | `just build` | Сборка через `uv build --no-sources --clear` |
 
 Для локального изменения запускайте соответствующие тесты, например:
 
 ```sh
-uv run --extra tone --extra gigaam --extra smart-turn --extra cpu pytest tests/test_recognition.py tests/test_sources.py
+uv run --extra gigaam --extra gigaam-v4 --extra smart-turn --extra livekit-turn --extra cpu pytest tests/test_recognition.py tests/test_sources.py
 ```
 
-Проверки на настоящих артефактах включаются явно:
+Для проверки Smart Turn укажите в `STTLAB_SMART_MODEL` файл v3.2 CPU, в `STTLAB_SMART_PCM` — непустую запись речи в моно PCM S16LE 16 кГц без заголовка. Проверки на настоящих артефактах включаются явно:
 
 ```sh
-uv run --extra tone --extra gigaam --extra smart-turn --extra cpu pytest -m model
+uv run --extra gigaam --extra gigaam-v4 --extra smart-turn --extra livekit-turn --extra cpu pytest -m model
 ```
 
 Им нужны закреплённые записи и веса; без файлов тесты пропускаются. Перед
@@ -87,6 +74,8 @@ production-примеры и не условия обычного импорта
 последовательные; чередование запусков не доказывает безопасность одновременного
 native inference. Порог из примера не становится проверенным пресетом.
 
-После каждой задачи обновляйте затронутые README, английские и русские страницы,
-а также skill вместе с реализацией. Обновляйте БЗ при изменении долгоживущих
-ограничений или статуса задач. Документируйте поведение, а не историю сессии.
+При изменении API, поведения или установки одновременно обновляйте автономный
+skill для интеграции, его русскую версию, README и затронутые страницы на обоих
+языках. Проверяйте примеры от лица потребителя. После проверки сохраняйте решения
+в БЗ, измерения — в `.agent/research/`, затем удаляйте завершённые задачи и их
+записи из очереди.

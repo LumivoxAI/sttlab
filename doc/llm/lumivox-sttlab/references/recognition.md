@@ -1,57 +1,68 @@
 # Recognition
 
-## Shared contract and exact types
+## GigaAM v4: one model, two independent modes
 
-Import `Recognizer`, `RecognitionRun`, `Transcript`, `RunOutcome`, `IntermediateOutput`, `RecognitionCapabilities`, and `feed_pcm` from `lumivox_sttlab`.
+Use the environment from [setup](setup.md). Select `head="e2e"` for formatted text (case, punctuation, possibly digits) or `head="raw"` for unformatted recognition. Neither guarantees verbatim dictation. Pick one head per loaded model; never combine their output. `device="cpu"` or `device="cuda"` is explicit. `GigaamV4` is a batch recognizer; its `.streaming(future_context_ms=...)` returns a streaming view sharing the same weights. Choose 160, 320 or 640 ms. This is future context, not chunk size, endpoint delay or time to first text.
 
-```text
-@dataclass(frozen=True)
-class RecognitionCapabilities:
-    intermediate: IntermediateOutput
-    requires_complete_segment: bool
-    final_flush: bool
+### Consumer smoke check
 
-capabilities.require(
-    *, intermediate: IntermediateOutput = IntermediateOutput.NONE,
-    final_flush: bool = True,
-) -> None
+Use a short known spoken recording (up to 30 seconds in this example). If needed, convert it explicitly with `ffmpeg -i recording.wav -ac 1 -ar 16000 -f s16le speech.pcm`. Save the following as `check_asr.py` and run `uv run python check_asr.py speech.pcm` with the setup variables exported. This compares two alternatives, not a required two-pass pipeline.
 
-@dataclass(frozen=True)
-class Transcript:
-    text: str
-    revision: int
-    sample_end: int
-    final: bool
-    phrase_start: float | None = None
-    phrase_end: float | None = None
+```python
+import os
+import sys
+from pathlib import Path
+
+from lumivox_sttlab import RunOutcome
+from lumivox_sttlab.gigaam_v4 import GigaamV4
+
+pcm = Path(sys.argv[1]).read_bytes()
+limit = 30 * 16_000
+assert 0 < len(pcm) <= 2 * limit and len(pcm) % 2 == 0
+model = GigaamV4(os.environ["STTLAB_V4_DIR"], device=os.environ["STTLAB_V4_DEVICE"],
+                 head=os.environ["STTLAB_V4_HEAD"])
+batch = model.recognize(pcm)
+print("batch:", batch.text)
+
+stream = model.streaming(future_context_ms=320)
+run = stream.new_run(max_samples=limit)
+previous = ""
+try:
+    for offset in range(0, len(pcm), 640):  # example: 20 ms, including short tail
+        for update in run.feed(pcm[offset:offset + 640]):
+            assert not update.final and update.text.startswith(previous)
+            previous = update.text
+            print(update.revision, update.sample_end, update.text)
+    final, = run.finish()
+finally:
+    if run.outcome is None:
+        run.abort()
+print("stream:", final.text)
+assert run.outcome is RunOutcome.FINISHED and final.text.startswith(previous)
+for result in (batch, final):
+    assert result.final and result.sample_end == len(pcm) // 2 and result.text.strip()
 ```
 
-`require()` rejects invalid `intermediate`; `NONE` requests no early-text capability, while a non-`NONE` value must match exactly. It raises `ValueError` if the recognizer cannot meet the requested intermediate type or final flush. `final=True` means this recognizer flushed at EOF, not that another later recognizer cannot produce a different result. Revisions are local to a run. Intermediate snapshots may revise earlier text only when the declared capability is revisable partials. `phrase_start`/`phrase_end` are optional timing metadata.
+Compare both texts with what was said, especially names, negation, amounts and units. They need not match each other. The nonblank assertion is for known speech only. Silence, empty input or very short input can legitimately yield blank text. A stream may emit nothing until `finish()`.
 
-A recognizer is a reusable loaded model; `new_run(*, max_samples: int) -> RecognitionRun` allocates isolated state for one bounded segment. A run exposes `outcome: RunOutcome | None`, `feed(pcm: bytes, *, speech: bool = True) -> tuple[Transcript, ...]`, `finish() -> tuple[Transcript, ...]`, and `abort() -> None`. Calls block and must be ordered/serialized per run. Keep them off an async event loop. Different runs may reuse a runtime, but native concurrent inference safety is not promised: serialize model calls unless independently established for the chosen runtime.
+### Live integration
 
-Each feed receives complete mono signed 16-bit little-endian bytes at 16 kHz. Sample positions start at zero and advance contiguously by supplied samples. A discontinuity requires abandoning the run and creating another; never conceal missing audio. `speech` must be a bool, is uniform for that feed, and is metadata only: recognizers process every sample regardless. `max_samples` must be a positive `int` (bool is invalid). Exceeding it raises `OverflowError` and terminates with `RunOutcome.OVERFLOW`. Invalid/non-complete PCM or non-bool speech raises `ValueError` without making the run terminal. Calling feed/finish/abort after terminal state raises `RuntimeError` (`run already finished or aborted`). `finish()` explicitly marks EOF and flushes final audio; `abort()` is distinct and discards the run. `outcome is None` means active; terminal values are `FINISHED`, `ABORTED`, `FAILED`, and `OVERFLOW`.
+Load once, retain `stream`, create a fresh `run` per utterance. Replace the file loop with ordered application packets; no need to accumulate the utterance or replay it at EOF. Use one serialized worker per loaded model, including its batch and streaming views. Keep blocking calls off the async event loop. Interleaving independent runs does not establish concurrent inference safety.
 
-`feed_pcm(run, pcm: bytes, *, chunk_samples: int = 1600) -> tuple[Transcript, ...]` divides a complete raw PCM buffer into uniform chunks up to `chunk_samples`, labels them speech=True, feeds without finishing and returns concatenated updates. Chunk size is in samples, must be a positive non-bool integer. PCM must be bytes with an even byte length. Empty PCM makes no feed calls and returns `()`. This helper does not decode WAV; call `finish()` separately.
+V4 `IntermediateOutput.APPEND_ONLY` means each update is the **whole current text**. Replace displayed text with `update.text`; never append snapshots, trim whitespace or infer word boundaries. A snapshot can end mid-word. Only `finish()` returns the single final, even if unchanged. Do not execute actions on a fragment. On capture loss or cancellation abort the active run instead of finishing it. A new contiguous segment needs a new run.
 
-## T-one: `Tone`
+## Shared contracts
 
-Import `Tone` from `lumivox_sttlab.tone`. Construct `Tone(path, *, providers=("CUDAExecutionProvider", "CPUExecutionProvider"))` with a local ONNX model file. The constructor validates its model contract and selects the first requested available provider that initializes successfully; `instance.provider` reports it. `new_run(max_samples=...)` creates fresh resampler, acoustic and phrase-splitter state.
+Import `BatchRecognizer`, `StreamingRecognizer`, `RecognitionRun`, `Transcript`, `RunOutcome`, `IntermediateOutput`, `RecognitionCapabilities`, `feed_pcm` and `run_wav` from `lumivox_sttlab`. Model classes are in their own modules.
 
-T-one consumes incrementally and emits completed Russian phrases, not unfinished within-phrase partials (`IntermediateOutput.COMPLETED_PHRASES`, `requires_complete_segment=False`, `final_flush=True`). It resamples input internally from 16 kHz to 8 kHz, and flushes remaining audio at finish. It does not require KenLM/pyctcdecode. Each new run is necessary for independent audio; never reuse a run after finish or abort.
+- Input: ordered mono 16 kHz PCM S16LE `bytes`, two bytes per sample, no WAV header. For files see [sources](sources.md). Chunk size is independent of model windows.
+- `BatchRecognizer.recognize(pcm: bytes) -> Transcript`: one complete caller-owned segment, one final (revision 1, `sample_end=len(pcm)//2`), including empty input. Enforce application limits before calling. No run, feed, abort or finish.
+- `StreamingRecognizer.new_run(*, max_samples: int) -> RecognitionRun`: positive non-bool sample bound, isolated state. `run.outcome` starts as `None`.
+- `run.feed(pcm: bytes, *, speech: bool = True) -> tuple[Transcript, ...]`: consume every sample including silence. The bool labels the whole packet, not a filter or EOF. Empty input yields `()`. Invalid PCM or speech raises `ValueError` without terminating the run. Exceeding the bound raises `OverflowError` and terminates with `OVERFLOW`.
+- `run.finish() -> tuple[Transcript, ...]`: explicit EOF, flush once, consume **all** returned updates ending in the final (`FINISHED`). `run.abort() -> None` discards unfinished state without a final (`ABORTED`). Inference failure propagates and terminates with `FAILED`. After any terminal outcome, feed, finish and abort raise `RuntimeError`.
+- `Transcript(text, revision, sample_end, final)` is immutable. Revisions are local to the run. `sample_end` is accepted sample position, not a word timestamp or wall-clock time. `final` concerns this recognizer only.
+- `.capabilities` exposes `intermediate`, `requires_complete_segment` and `final_flush`. `capabilities.require(*, intermediate=IntermediateOutput.NONE, final_flush=True)` raises `ValueError` for invalid or unmet requirements. `NONE` does not require early text; other values must match exactly. Only `REVISABLE_PARTIALS` permits rewriting earlier text.
 
-## Batch versus streaming
+## GigaAM multilingual ONNX CTC
 
-Batch backends implement `BatchRecognizer.recognize(pcm: bytes) -> Transcript`, validate PCM before inference, and return a final transcript for empty or nonempty input. Do not manufacture a bounded run, feed chunks, or impose a generic run limit on a segment the caller already owns. Applications enforce their own cap before inference. Streaming backends implement `StreamingRecognizer.new_run(*, max_samples=...)`; retain the bounded run lifecycle, abort, overflow and feed/finish semantics below. `feed_pcm` applies only to streaming runs.
-
-## GigaAM v3: `Gigaam`
-
-`Gigaam(model, path, *, quantization=None, providers=...)` is a batch recognizer for v3 and multilingual onnx-asr models. Migrate callers from `GigaamRun` to `recognize(pcm)`; preserve CTC availability and the existing model IDs. `run_wav` bounds the WAV before reading/recognition, then returns one transcript for batch backends; streaming WAV sources continue to feed and finish runs.
-
-## GigaAM v4: `GigaamV4`
-
-Load `GigaamV4(path, *, device, head="raw"|"e2e")` from `lumivox_sttlab.gigaam_v4`; path is the original pinned local model directory containing the verified checkpoint and selected head tokenizer. `recognize(pcm)` is full-context batch control. `streaming(*, future_context_ms=160|320|640)` shares immutable loaded weights while each `new_run` owns frontend/encoder/decoder state. Its `APPEND_ONLY` capability means cumulative snapshots: concatenate only nonempty selected-head deltas internally, publish each changed snapshot, preserve whitespace and partial words verbatim, append flush delta verbatim, and always emit exactly one final snapshot even if unchanged. Do not join heads or infer word boundaries. Future context is not latency. v4 uses the local native Torch implementation; do not install/import upstream `gigaam`.
-
-Import `Gigaam` from `lumivox_sttlab.gigaam`. Construct `Gigaam(model, path, *, quantization=None, providers=("CUDAExecutionProvider", "CPUExecutionProvider"))`; `path` is an existing onnx-asr-compatible model directory. Supported identifiers: `gigaam-v3-ctc`, `gigaam-v3-rnnt`, `gigaam-v3-e2e-ctc`, `gigaam-v3-e2e-rnnt`, `gigaam-multilingual-ctc`, `gigaam-multilingual-large-ctc`. No network access or automatic model download occurs. `provider` reports the selected ONNX provider.
-
-GigaAM is batch-only: `IntermediateOutput.NONE`, `requires_complete_segment=True`, `final_flush=True`. Feeds retain bounded PCM; `finish()` runs inference on the complete segment and returns final transcript output. It does not provide incremental text. `speech` labels do not filter input.
+Import `Gigaam` from `lumivox_sttlab.gigaam`. `Gigaam(model, path, *, quantization=None, providers=DEFAULT_PROVIDERS)` takes an onnx-asr directory and provides only `recognize(pcm)`, not streaming runs. Supported model IDs: `gigaam-multilingual-ctc` and `gigaam-multilingual-large-ctc`. See [setup](setup.md) for the `gigaam` dependency, exactly-one CPU/GPU runtime selection, providers, and model artifact guidance.

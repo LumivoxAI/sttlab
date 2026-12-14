@@ -6,20 +6,16 @@
 
 ## Распознавание WAV-файла
 
-После [установки T-one и загрузки весов](installation.md) сохраните подходящий WAV под именем `recording.wav` и выполните пример из каталога, содержащего `data/`.
+После [установки GigaAM v4 и подготовки динамических ONNX-графов](installation.md) сохраните WAV под именем `recording.wav`.
 
 ```python
 from lumivox_sttlab import run_wav
-from lumivox_sttlab.tone import Tone
+from lumivox_sttlab.gigaam_v4 import GigaamV4
 
-MODEL_PATH = "data/tone/model.onnx"
-WAV_PATH = "recording.wav"
-recognizer = Tone(MODEL_PATH, providers=["CPUExecutionProvider"])
-for transcript in run_wav(recognizer, WAV_PATH):  # WAV_PATH: моно WAV, PCM S16LE 16 кГц
-    if transcript.final:
-        print("Финал:", transcript.text)
-    else:
-        print("Завершённые фразы:", transcript.text)
+model = GigaamV4("data/model/gigaam/v4_rnnt", device="cpu", head="e2e")
+recognizer = model.streaming(future_context_ms=320)
+for transcript in run_wav(recognizer, "recording.wav", max_samples=16_000 * 60):
+    print("Финал:" if transcript.final else "Обновление:", transcript.text)
 ```
 
 Слишком длинный WAV лучше ограничить явно: превышение вызовет ошибку, а не скрытую обрезку.
@@ -34,9 +30,9 @@ transcripts = run_wav(recognizer, WAV_PATH, max_samples=16_000 * 60)
 не создавая искусственные чанки или лимит run.
 
 ```python
-from lumivox_sttlab.gigaam import Gigaam
+from lumivox_sttlab.gigaam_v4 import GigaamV4
 
-batch = Gigaam("gigaam-v3-e2e-rnnt", GIGAAM_V3_DIR, quantization="int8")
+batch = GigaamV4(V4_DIR, device="cpu", head="e2e")
 transcript = batch.recognize(pcm)  # моно PCM S16LE 16 кГц
 print(transcript.text, transcript.final, transcript.sample_end)
 ```
@@ -71,53 +67,50 @@ full_context = model.recognize(complete_pcm)
 и части слов; не обрезайте фрагменты, не объединяйте raw/e2e и не угадывайте границы.
 Full-context — отдельный контроль, а не гарантированная замена или улучшение качества.
 Используйте проверенный локальный checkpoint и соответствующий tokenizer.
+
 ## PCM, передаваемый приложением
 
 ```python
-from lumivox_sttlab import IntermediateOutput
 from lumivox_sttlab.gigaam import Gigaam
 
-# MODEL_DIR — каталог модели onnx-asr GigaAM, установленный извне.
-recognizer = Gigaam("gigaam-v3-ctc", MODEL_DIR, quantization="int8")
-recognizer.capabilities.require(intermediate=IntermediateOutput.NONE, final_flush=True)
-run = recognizer.new_run(max_samples=16_000 * 30)
-try:
-    # pcm_chunks выдаёт host приложения: устройство, транспорт или декодер файла.
-    for pcm, speech in pcm_chunks:
-        for update in run.feed(pcm, speech=speech):
-            publish(update)
-    for update in run.finish():
-        publish(update)
-except BaseException:
-    if run.outcome is None:
-        run.abort()
-    raise
+# MODEL_DIR — внешний каталог модели onnx-asr GigaAM multilingual CTC.
+recognizer = Gigaam("gigaam-multilingual-ctc", MODEL_DIR, quantization="int8")
+transcript = recognizer.recognize(complete_pcm)  # моно PCM S16LE 16 кГц
+publish(transcript)
 ```
 
-Host обязан передать моно PCM S16LE 16 кГц и одну bool-метку на весь чанк. `speech=False` не отбрасывает аудио. Захват и `publish` намеренно оставлены приложению; batch GigaAM возвращает текст только при finish.
+Приложение передаёт целый сегмент моно PCM S16LE 16 кГц и реализует `publish`. Мультиязычные CTC-модели не используют потоковые запуски.
 
-## Оценка окна реплики
+## Turn detection
+
+### Акустический score Smart Turn
+
+Установите `smart-turn,cpu`, подготовьте модель v3.2 по [инструкции установки](installation.md), затем выполните:
+
+```sh
+just smart-turn MODEL WAV
+```
+
+Передаются ровно два аргумента: путь модели и WAV. WAV — моно PCM S16LE 16 кГц. Результат — исходный score, без порога или решения endpoint.
+
+### Мультиязычное определение конца реплики LiveKit Agents
+
+Только внутри LiveKit Agents после принятия [лицензии и подготовки snapshot](../llm/lumivox-sttlab/references/setup.md#livekit-agents-only). Установите `livekit-turn` и один runtime. Приложение предоставляет Agents, Silero и историю. Внутри job передайте доступный финал, не промежуточный текст:
 
 ```python
-from lumivox_sttlab.smart_turn import SmartTurn
+import asyncio
+from lumivox_sttlab.livekit_turn import Multilingual
 
-scorer = SmartTurn(
-    SMART_TURN_ONNX,  # внешний совместимый ONNX smart-turn-v3.1
-    source="endpoint-model",
-    configuration="dialogue-v1",
-)
-# retained_pcm хранит приложение: от отсчёта ноль до sample_end.
-score = scorer.score(
-    retained_pcm,
-    sample_start=0,
-    sample_end=sample_end,
-    event_id=1,
-)
-print(score.value, score.sample_start, score.sample_end, score.provenance)
+async def probe(snapshot_dir, final):
+    detector = await asyncio.to_thread(Multilingual, snapshot_dir)
+    threshold = detector.threshold("ru")
+    if threshold is None:
+        raise ValueError("unsupported language")
+    score = await asyncio.to_thread(detector.score, [("user", final)])
+    return score, score >= threshold
 ```
 
-Оцениваются последние 8 секунд. Короткое окно дополняется нулями слева. Score не является откалиброванной вероятностью или решением; приложение выбирает момент вызова, хранит аудио и интерпретирует результат/порог. Требуются extras `smart-turn` и совместимый ONNX Runtime. Вызов блокирует поток.
-
+Сохраните экземпляр для следующих вызовов, сериализуйте их. Offline-проверка в тестовом job: `just livekit-turn "$STTLAB_LIVEKIT_DIR" "$FINAL"`. Только LiveKit фиксирует конец реплики.
 ## Правило тишины с edge-срабатыванием
 
 ```python
@@ -153,13 +146,13 @@ finally:
 
 ```python
 from lumivox_sttlab.composition import SilenceEndpointPipeline, ActionEvent
-from lumivox_sttlab.tone import Tone
+from lumivox_sttlab.gigaam_v4 import GigaamV4
 from lumivox_sttlab.turn import SilenceRule
 
-recognizer = Tone(TONE_ONNX)  # внешний совместимый артефакт
+recognizer = GigaamV4(V4_DIR, device="cpu", head="e2e").streaming(future_context_ms=320)
 pipeline = SilenceEndpointPipeline(
     recognizer,
-    recognizer_source="tone",
+    recognizer_source="gigaam-v4",
     silence_source="host-vad",
     rule=SilenceRule(source="host-vad", threshold_samples=16_000, action="endpoint"),
 )
@@ -187,8 +180,7 @@ except BaseException:
 
 ```python
 from lumivox_sttlab.composition import ActionEvent, ActionVisibility, RecognitionEvent, TextEndpointBatchPipeline
-from lumivox_sttlab.gigaam import Gigaam
-from lumivox_sttlab.tone import Tone
+from lumivox_sttlab.gigaam_v4 import GigaamV4
 from lumivox_sttlab.turn import ScoreComparison, ScoreProvenance, ScoreRule, TextScore
 
 class ApplicationTextScorer:
@@ -207,15 +199,15 @@ class ApplicationTextScorer:
             transcript_sample_end=transcript.sample_end,
         )
 
-streaming = Tone(TONE_ONNX)  # внешний артефакт T-one
-batch = Gigaam("gigaam-v3-e2e-rnnt", GIGAAM_MODEL_DIR, quantization="int8")
+batch = GigaamV4(V4_DIR, device="cpu", head="e2e")
+streaming = batch.streaming(future_context_ms=320)
 scorer = ApplicationTextScorer()
 pipeline = TextEndpointBatchPipeline(
     streaming,
     batch,
     scorer,
-    streaming_source="tone",
-    batch_source="gigaam",
+    streaming_source="gigaam-v4",
+    batch_source="gigaam-v4-full",
     input_source="input",
     rule=ScoreRule(
         source=scorer.source,

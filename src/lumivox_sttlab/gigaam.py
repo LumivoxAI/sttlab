@@ -1,4 +1,4 @@
-"""Bounded batch GigaAM through onnx-asr; no upstream GigaAM import."""
+"""Multilingual GigaAM CTC batch recognition through onnx-asr."""
 
 from pathlib import Path
 from collections.abc import Sequence
@@ -8,16 +8,7 @@ import numpy as np
 from ._providers import DEFAULT_PROVIDERS, load_with_providers
 from .recognition import Transcript, IntermediateOutput, RecognitionCapabilities, _validate_pcm
 
-_MODELS = frozenset(
-    {
-        "gigaam-v3-ctc",
-        "gigaam-v3-rnnt",
-        "gigaam-v3-e2e-ctc",
-        "gigaam-v3-e2e-rnnt",
-        "gigaam-multilingual-ctc",
-        "gigaam-multilingual-large-ctc",
-    }
-)
+_MODELS = frozenset({"gigaam-multilingual-ctc", "gigaam-multilingual-large-ctc"})
 
 
 class Gigaam:
@@ -51,13 +42,8 @@ class Gigaam:
 
         def load(provider: str) -> TextResultsAsrAdapter:
             asr = onnx_asr.load_model(model, directory, quantization=quantization, providers=[provider])
-            acoustic = asr.asr
-            sessions = (
-                [getattr(acoustic, "_model")]
-                if hasattr(acoustic, "_model")
-                else [getattr(acoustic, name) for name in ("_encoder", "_decoder", "_joiner")]
-            )
-            if any(provider not in session.get_providers() for session in sessions):
+            session = getattr(asr.asr, "_model")
+            if provider not in session.get_providers():
                 raise RuntimeError(f"ONNX Runtime fell back from {provider}")
             return asr
 

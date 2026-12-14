@@ -19,11 +19,12 @@ rules can be used independently; experimental composition connects them explicit
 
 ## Current scope
 
-T-one provides completed Russian phrases during input; GigaAM returns batch text
-at EOF. Both finalize trailing input. Smart-turn v3.1 produces an acoustic score,
-not an endpoint decision. Silence rules use accepted samples, never elapsed time
-between calls. Two experimental recipes demonstrate silence endpoint requests and
-text-triggered batch rescoring at caller-supplied EOF.
+GigaAM multilingual offers two ONNX CTC variants for batch recognition;
+GigaAM v4 provides ONNX Runtime streaming and full-context recognition. Smart Turn v3.2 produces a local CPU acoustic
+score, not an endpoint decision; LiveKit multilingual text detection is available
+only through optional Agents integration. Silence rules use accepted samples, never
+elapsed time between calls. Two experimental recipes demonstrate silence endpoint requests and text-triggered
+batch rescoring at caller-supplied EOF.
 
 There is no production preset selected by quality evaluation, arbitrary graph
 engine, microphone capture, general audio decoder, transport or built-in demo UI.

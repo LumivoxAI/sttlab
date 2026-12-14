@@ -4,14 +4,16 @@ These are two explicit synchronous recipes, not a general graph engine or valida
 
 ## Exact recipe constructors
 
+Import `StreamingRecognizer` and `BatchRecognizer` from `lumivox_sttlab`, and `SilenceRule`, `ScoreRule` and `TextScore` from `lumivox_sttlab.turn`. For v4, use the streaming view for streaming inputs and the loaded model itself for batch. Do not feed a batch recognizer; the recipe calls `recognize` on retained PCM when selected.
+
 ```text
 SilenceEndpointPipeline(
-    recognizer: Recognizer, *, recognizer_source: str,
+    recognizer: StreamingRecognizer, *, recognizer_source: str,
     silence_source: str, rule: SilenceRule,
 )
 
 TextEndpointBatchPipeline(
-    streaming: Recognizer, batch: Recognizer, scorer: TextScoreProducer, *,
+    streaming: StreamingRecognizer, batch: BatchRecognizer, scorer: TextScoreProducer, *,
     streaming_source: str, batch_source: str, input_source: str, rule: ScoreRule,
 )
 ```
@@ -39,12 +41,15 @@ Both pipeline objects offer `new_run(*, max_samples: int)`. The returned run has
 Example with exact recipe signature (local model/scorer files and a concrete `TextScoreProducer` implementation are application inputs):
 
 ```python
+import os
 from lumivox_sttlab.composition import SilenceEndpointPipeline
+from lumivox_sttlab.gigaam_v4 import GigaamV4
 from lumivox_sttlab.turn import SilenceRule
-from lumivox_sttlab.tone import Tone
 
+stream = GigaamV4(os.environ["STTLAB_V4_DIR"], device=os.environ["STTLAB_V4_DEVICE"],
+                  head=os.environ["STTLAB_V4_HEAD"]).streaming(future_context_ms=320)
 pipeline = SilenceEndpointPipeline(
-    Tone("models/tone.onnx"), recognizer_source="tone",
+    stream, recognizer_source="gigaam-v4",
     silence_source="labels",
     rule=SilenceRule(source="labels", threshold_samples=3_200,
                      action="endpoint"),

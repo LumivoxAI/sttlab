@@ -8,17 +8,19 @@ STTlab is source-neutral: callers supply ordered mono 16-kHz PCM S16LE bytes and
 
 ## Finite WAV convenience
 
-`run_wav(recognizer, path: str | os.PathLike[str], *, chunk_samples: int = 1600, max_samples: int | None = None) -> tuple[Transcript, ...]` is exported from `lumivox_sttlab`. It accepts only uncompressed mono 16-bit PCM WAV at exactly 16 kHz. A valid file becomes one run, every chunk is marked `speech=True`, and it is finished at EOF; returned value combines feed updates then finish updates. It reads the entire declared PCM into memory before chunking, even for Tone. Limit untrusted inputs with `max_samples`. It does not split internal utterances. `chunk_samples` must be positive. Supplied `max_samples` must be a positive non-bool integer; longer files raise `OverflowError` before run creation rather than truncating or splitting. Unsupported/truncated WAV data raises `ValueError`.
+`from lumivox_sttlab import run_wav`. Call `run_wav(recognizer, path, *, chunk_samples=1600, max_samples=None)` with a string or path-like filename. Only uncompressed mono PCM16 WAV at 16 kHz is accepted. Unsupported or truncated WAV raises `ValueError`. Both size arguments use samples and must be positive non-bool integers when supplied. The entire file is read into memory. A file over `max_samples` raises `OverflowError` before reading the audio or starting inference. No automatic utterance splitting.
 
-An empty but valid WAV also creates a bounded run (using a one-sample bound when no maximum is supplied), feeds nothing, and calls finish; its output is whatever the recognizer's final flush returns. Do not equate empty input with abort.
+- Batch: `final, = run_wav(model, path, max_samples=limit)` calls `recognize` once, including for an empty WAV. `chunk_samples` is validated but not used to split audio.
+- Streaming: `updates = run_wav(stream, path, max_samples=limit)` creates one run, feeds chunks with `speech=True`, then finishes. The tuple includes all intermediate results and ends with the final. An empty WAV still finishes normally.
 
 ## Feeding application audio
 
 ```python
-from lumivox_sttlab import RunOutcome
-from lumivox_sttlab.tone import Tone
+import os
+from lumivox_sttlab.gigaam_v4 import GigaamV4
 
-recognizer = Tone("models/tone.onnx")
+recognizer = GigaamV4(os.environ["STTLAB_V4_DIR"], device=os.environ["STTLAB_V4_DEVICE"],
+                      head=os.environ["STTLAB_V4_HEAD"]).streaming(future_context_ms=320)
 run = recognizer.new_run(max_samples=16_000 * 30)
 try:
     for pcm, speech in ordered_chunks:

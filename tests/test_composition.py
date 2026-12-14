@@ -138,7 +138,7 @@ class FakeTextScorer:
         return score if self.mutate is None else self.mutate(score)
 
 
-STREAMING = RecognitionCapabilities(IntermediateOutput.COMPLETED_PHRASES, False, True)
+STREAMING = RecognitionCapabilities(IntermediateOutput.APPEND_ONLY, False, True)
 BATCH = RecognitionCapabilities(IntermediateOutput.NONE, True, True)
 
 

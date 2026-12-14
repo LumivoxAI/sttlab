@@ -6,20 +6,16 @@ These snippets are library integrations, not built-in demos. `MODEL_PATH`, `WAV_
 
 ## Recognize a finite WAV
 
-After [installing T-one and downloading its weights](installation.md), put a compatible WAV at `recording.wav` and run this example from the directory containing `data/`.
+After [installing GigaAM v4 and provisioning its dynamic ONNX graphs](installation.md), put a compatible WAV at `recording.wav`.
 
 ```python
 from lumivox_sttlab import run_wav
-from lumivox_sttlab.tone import Tone
+from lumivox_sttlab.gigaam_v4 import GigaamV4
 
-MODEL_PATH = "data/tone/model.onnx"
-WAV_PATH = "recording.wav"
-recognizer = Tone(MODEL_PATH, providers=["CPUExecutionProvider"])
-for transcript in run_wav(recognizer, WAV_PATH):  # WAV_PATH: mono 16 kHz PCM S16LE WAV
-    if transcript.final:
-        print("Final:", transcript.text)
-    else:
-        print("Completed phrases:", transcript.text)
+model = GigaamV4("data/model/gigaam/v4_rnnt", device="cpu", head="e2e")
+recognizer = model.streaming(future_context_ms=320)
+for transcript in run_wav(recognizer, "recording.wav", max_samples=16_000 * 60):
+    print("Final:" if transcript.final else "Update:", transcript.text)
 ```
 
 A WAV longer than an explicit bound raises rather than silently truncating:
@@ -34,9 +30,9 @@ When the application already owns a complete PCM segment, call the batch API dir
 there is no reason to feed artificial chunks or set a framework run bound.
 
 ```python
-from lumivox_sttlab.gigaam import Gigaam
+from lumivox_sttlab.gigaam_v4 import GigaamV4
 
-batch = Gigaam("gigaam-v3-e2e-rnnt", GIGAAM_V3_DIR, quantization="int8")
+batch = GigaamV4(V4_DIR, device="cpu", head="e2e")
 transcript = batch.recognize(pcm)  # mono 16 kHz PCM S16LE bytes
 print(transcript.text, transcript.final, transcript.sample_end)
 ```
@@ -76,51 +72,51 @@ checkpoint and matching tokenizer as described in [installation](installation.md
 ## Consume application-provided PCM
 
 ```python
-from lumivox_sttlab import IntermediateOutput
 from lumivox_sttlab.gigaam import Gigaam
 
-# MODEL_DIR must be an externally provisioned onnx-asr GigaAM model directory.
-recognizer = Gigaam("gigaam-v3-ctc", MODEL_DIR, quantization="int8")
-recognizer.capabilities.require(intermediate=IntermediateOutput.NONE, final_flush=True)
-run = recognizer.new_run(max_samples=16_000 * 30)
-try:
-    # pcm_chunks is supplied by the host (capture, transport, or file decoder).
-    for pcm, speech in pcm_chunks:
-        updates = run.feed(pcm, speech=speech)
-        # Batch GigaAM returns no updates until finish.
-        for update in updates:
-            publish(update)
-    for update in run.finish():
-        publish(update)
-except BaseException:
-    if run.outcome is None:
-        run.abort()
-    raise
+# MODEL_DIR must be an externally provisioned onnx-asr GigaAM multilingual CTC model directory.
+recognizer = Gigaam("gigaam-multilingual-ctc", MODEL_DIR, quantization="int8")
+transcript = recognizer.recognize(complete_pcm)  # mono 16 kHz PCM S16LE bytes
+publish(transcript)
 ```
 
-The host must provide mono 16 kHz signed 16-bit little-endian bytes and one bool label per complete feed. `speech=False` does not discard the audio. The code intentionally leaves capture and `publish` application-specific.
+The host supplies a complete mono 16 kHz PCM S16LE segment and handles `publish`. The multilingual CTC models do not use streaming runs.
 
-## Score a turn window
+## Turn detection
+
+### Smart Turn acoustic score
+
+Install `smart-turn,cpu`, provision the v3.2 CPU INT8 model named in
+[installation](installation.md), then score an audio file using the repository recipe:
+
+```sh
+just smart-turn MODEL WAV
+```
+
+The command takes MODEL and WAV as its two arguments. It calls
+`SmartTurn(MODEL, threads=1).score(pcm)` on the WAV's mono 16 kHz PCM S16LE.
+Application code should retain the current turn including silence, score its latest
+eight seconds, re-score after resumed speech, and ignore stale results. This is a
+blocking raw score, not a thresholded decision.
+
+### LiveKit Agents multilingual text turn detection
+
+Only inside LiveKit Agents after [license acceptance and snapshot provisioning](../llm/lumivox-sttlab/references/setup.md#livekit-agents-only). Install `livekit-turn` and one runtime. The application supplies Agents, Silero and history. Inside the job use the available final, not partial text:
 
 ```python
-from lumivox_sttlab.smart_turn import SmartTurn
+import asyncio
+from lumivox_sttlab.livekit_turn import Multilingual
 
-scorer = SmartTurn(
-    SMART_TURN_ONNX,  # external smart-turn-v3.1 compatible ONNX file
-    source="endpoint-model",
-    configuration="dialogue-v1",
-)
-# retained_pcm is application-owned bytes from run start sample zero to sample_end.
-score = scorer.score(
-    retained_pcm,
-    sample_start=0,
-    sample_end=sample_end,
-    event_id=1,
-)
-print(score.value, score.sample_start, score.sample_end, score.provenance)
+async def probe(snapshot_dir, final):
+    detector = await asyncio.to_thread(Multilingual, snapshot_dir)
+    threshold = detector.threshold("ru")
+    if threshold is None:
+        raise ValueError("unsupported language")
+    score = await asyncio.to_thread(detector.score, [("user", final)])
+    return score, score >= threshold
 ```
 
-Only the latest eight seconds are scored. A shorter window is left-zero-padded. The raw score is not a calibrated probability or decision; caller chooses when to call the model, owns retained audio and chooses interpretation/threshold. Install `smart-turn` and a compatible ONNX Runtime extra. Calls block.
+Reuse the instance and serialize subsequent calls. Offline test job: `just livekit-turn "$STTLAB_LIVEKIT_DIR" "$FINAL"`. Only LiveKit commits turns.
 
 ## Apply an edge silence rule
 
@@ -157,13 +153,13 @@ Use a separate state per rule/run. Silence labels are supplied by the caller; ST
 
 ```python
 from lumivox_sttlab.composition import SilenceEndpointPipeline, ActionEvent
-from lumivox_sttlab.tone import Tone
+from lumivox_sttlab.gigaam_v4 import GigaamV4
 from lumivox_sttlab.turn import SilenceRule
 
-recognizer = Tone(TONE_ONNX)  # externally provisioned compatible model
+recognizer = GigaamV4(V4_DIR, device="cpu", head="e2e").streaming(future_context_ms=320)
 pipeline = SilenceEndpointPipeline(
     recognizer,
-    recognizer_source="tone",
+    recognizer_source="gigaam-v4",
     silence_source="host-vad",
     rule=SilenceRule(source="host-vad", threshold_samples=16_000, action="endpoint"),
 )
@@ -191,8 +187,7 @@ This recipe needs a streaming recognizer, a complete-segment recognizer, and an 
 
 ```python
 from lumivox_sttlab.composition import ActionEvent, ActionVisibility, RecognitionEvent, TextEndpointBatchPipeline
-from lumivox_sttlab.gigaam import Gigaam
-from lumivox_sttlab.tone import Tone
+from lumivox_sttlab.gigaam_v4 import GigaamV4
 from lumivox_sttlab.turn import ScoreComparison, ScoreProvenance, ScoreRule, TextScore
 
 class ApplicationTextScorer:
@@ -211,15 +206,15 @@ class ApplicationTextScorer:
             transcript_sample_end=transcript.sample_end,
         )
 
-streaming = Tone(TONE_ONNX)  # external T-one artifact
-batch = Gigaam("gigaam-v3-e2e-rnnt", GIGAAM_MODEL_DIR, quantization="int8")
+batch = GigaamV4(V4_DIR, device="cpu", head="e2e")
+streaming = batch.streaming(future_context_ms=320)
 scorer = ApplicationTextScorer()
 pipeline = TextEndpointBatchPipeline(
     streaming,
     batch,
     scorer,
-    streaming_source="tone",
-    batch_source="gigaam",
+    streaming_source="gigaam-v4",
+    batch_source="gigaam-v4-full",
     input_source="input",
     rule=ScoreRule(
         source=scorer.source,

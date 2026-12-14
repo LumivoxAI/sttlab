@@ -180,7 +180,7 @@ def test_text_score_carries_exact_transcript_revision_and_rules_are_typed() -> N
         sample_end=8000,
         value=1.25,
         provenance=PROVENANCE,
-        transcript_source="tone",
+        transcript_source="v4",
         transcript_revision=2,
         transcript_sample_end=7600,
     )
@@ -240,7 +240,7 @@ def test_boolean_and_lifecycle_rules_have_independent_edge_state() -> None:
             sample_end=2,
             value=0.5,
             provenance=PROVENANCE,
-            transcript_source="tone",
+            transcript_source="v4",
             transcript_revision=1,
             transcript_sample_end=3,
         ),

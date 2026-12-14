@@ -47,6 +47,53 @@ for observation in tracker.feed(pcm, speech=False):
         print(action.action, action.sample_position)
 ```
 
-## Smart-turn
+## Smart Turn v3.2 CPU
 
-`SmartTurn` from `lumivox_sttlab.smart_turn` is a blocking smart-turn v3.1 ONNX scorer, not an endpoint detector. Construct `SmartTurn(path, *, source, model="smart-turn-v3.1", configuration=None, providers=("CUDAExecutionProvider", "CPUExecutionProvider"))` with local ONNX file. It requires `smart-turn` and one ONNX Runtime extra. `score(pcm: bytes, *, sample_start: int, sample_end: int, event_id: int) -> AcousticScore` requires PCM length to match the supplied contiguous sample range. It scores the latest 8 seconds; longer audio is left-truncated, shorter audio left-zero-padded, while output range attributes only real audio. Caller owns audio retention, invocation timing, VAD/silence gating and threshold policy. Serialize calls unless selected runtime has separately been shown safe for concurrent inference.
+After [setup](setup.md), set `WAV` to a spoken mono 16 kHz PCM16 WAV of one turn. Run `uv run --offline python "$SKILL/scripts/smart_turn_wav.py" "$STTLAB_SMART_MODEL" "$WAV"`. Expect a raw completion probability, not a decision or event.
+
+```python
+import os
+from lumivox_sttlab.smart_turn import SmartTurn
+
+scorer = SmartTurn(os.environ["STTLAB_SMART_MODEL"], threads=1)
+probability = scorer.score(pcm)
+```
+
+Pass ordered mono 16 kHz S16LE `bytes`. Non-bytes raise `TypeError`; empty or partial samples raise `ValueError`. Rate, channels and order cannot be inferred. Missing file: `FileNotFoundError`; wrong SHA, nonpositive/noninteger threads or unavailable CPU provider: `ValueError`; ORT initialization failure: `RuntimeError` with cause. Keep one instance, serialize blocking construction/scoring off the event loop; release references after calls complete to free the session. No close, timer, VAD, history or download.
+
+Retain current-turn audio including real pauses. Only the latest 8 s enter Whisper preprocessing, left zero-padded if shorter. On continuation discard stale results and rescore updated audio, not just the suffix. Reset the caller buffer at the turn boundary. If needed, wrap the float in `AcousticScore` yourself, attributing only real samples.
+
+## LiveKit Agents integration
+
+Use one `livekit-plugins-silero==1.9.5` VAD for the session, not a second VAD loop. In an existing Agents job with Smart Turn (`smart-turn,cpu` plus Agents and Silero 1.9.5), keep the acoustic score separate: the text hook does not receive PCM. For example, with the console's `vad` and preloaded `scorer`:
+
+```python
+import asyncio
+from livekit.agents import AgentSession, TurnHandlingOptions
+
+session = AgentSession(vad=vad, turn_handling=TurnHandlingOptions(turn_detection="vad"))
+probability = await asyncio.to_thread(scorer.score, pcm)
+```
+
+For text use `livekit-turn` with the local multilingual snapshot and the application’s LiveKit Agents SDK. Use only within Agents. Run the SDK test job with non-sensitive text:
+
+```sh
+uv run --offline python "$SKILL/scripts/livekit_turn_smoke.py" "$STTLAB_LIVEKIT_DIR" "$FINAL"
+```
+
+Expect `ru threshold=... score=...`. No plugin, worker, room or network inference. In an Agents job, load once, serialize calls off the event loop, and release the scorer when calls finish:
+
+```python
+import asyncio
+from lumivox_sttlab.livekit_turn import Multilingual
+
+async def predict(detector, chat_ctx, language):
+    messages = [(m.role, m.text_content) for m in chat_ctx.messages() if m.text_content]
+    threshold = detector.threshold(language)
+    if threshold is None:
+        raise ValueError("unsupported language")
+    probability = await asyncio.to_thread(detector.score, messages)
+    return probability, probability >= threshold
+```
+
+Construct with `detector = await asyncio.to_thread(Multilingual, snapshot_dir)` inside the job. Pass ordered user/assistant history ending in the current cumulative segment final, never a partial or future revision. The scorer keeps the last six nonempty dialogue messages before merging adjacent roles and the last 128 tokens. Language selects an asset threshold, not a model argument. Do not substitute 0.5. Empty history, missing or corrupt assets and runtime errors are failures, not scores. This is not an SDK turn detector object. The application owns SDK adaptation, buffering, scheduling, stale-result cancellation and environment policy; only LiveKit commits turns and schedules replies.

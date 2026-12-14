@@ -55,9 +55,26 @@ def test_invalid_head_rejected_before_loading(tmp_path: Path) -> None:
         GigaamV4(tmp_path, device="cpu", head=cast(Literal["raw"], "both"))
 
 
+def test_invalid_device_and_local_bundle(tmp_path: Path) -> None:
+    import onnxruntime as ort
+
+    with pytest.raises(ValueError, match="device"):
+        GigaamV4(tmp_path, device="auto", head="raw")
+    if "CUDAExecutionProvider" not in ort.get_available_providers():
+        with pytest.raises(RuntimeError, match="CUDAExecutionProvider"):
+            GigaamV4(tmp_path, device="cuda", head="raw")
+    with pytest.raises(FileNotFoundError):
+        GigaamV4(tmp_path, device="cpu", head="raw")
+    directory = tmp_path / "onnx"
+    directory.mkdir()
+    (directory / "v4_rnnt_dynamic_raw_tokenizer.model").write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="SHA-256"):
+        GigaamV4(tmp_path, device="cpu", head="raw")
+
+
 @pytest.mark.model
 @pytest.mark.parametrize("head", ["raw", "e2e"])
-def test_native_trace_and_independent_runs(head: Literal["raw", "e2e"]) -> None:
+def test_onnx_trace_and_independent_runs(head: Literal["raw", "e2e"]) -> None:
     root = os.getenv("STTLAB_V4_DIR")
     if not root:
         pytest.skip("set STTLAB_V4_DIR to the local v4_rnnt directory")
@@ -118,6 +135,9 @@ def test_native_trace_and_independent_runs(head: Literal["raw", "e2e"]) -> None:
             short = view.new_run(max_samples=max(1, size))
             assert short.feed(pcm[: size * 2]) == ()
             assert short.finish() == (Transcript("", 1, size, True),)
+        silence = view.new_run(max_samples=16000)
+        assert silence.feed(bytes(32000)) == ()
+        assert silence.finish() == (Transcript("", 1, 16000, True),)
         limited = view.new_run(max_samples=997)
         limited.feed(pcm[:1994])
         with pytest.raises(OverflowError):
@@ -125,4 +145,5 @@ def test_native_trace_and_independent_runs(head: Literal["raw", "e2e"]) -> None:
         assert limited.outcome is RunOutcome.OVERFLOW
         with pytest.raises(RuntimeError):
             limited.finish()
+    assert model.recognize(bytes(32000)).text == ""
     assert model.recognize(pcm).text == _FULL[idx]

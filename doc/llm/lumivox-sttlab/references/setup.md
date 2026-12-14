@@ -1,59 +1,88 @@
-# Set up a consumer
+# Set up a Python consumer
 
-STTlab requires CPython 3.13 or 3.14 on Linux. Core dependencies come from mutable Git `master` branches; do not assume a PyPI release exists. The default installation contains NumPy and Lumivox Core. Select the model extra(s) you need and exactly one ONNX Runtime extra:
+Use Linux, CPython 3.13 or 3.14 and a project environment. The base package includes NumPy and Lumivox Core from Git, not model weights. Pin Git revisions for reproducibility; `master` is mutable. For a local checkout use `uv add --editable '/path/to/sttlab[gigaam-v4,cpu]'` instead of the Git command. If the consumer workspace supplies Core locally, configure its root uv source override for `lumivox-core` rather than resolving two copies.
 
-| Extra | Adds | Needed for |
-| --- | --- | --- |
-| `tone` | soxr | T-one streaming recognizer |
-| `gigaam` | onnx-asr | GigaAM batch recognizer |
-| `smart-turn` | pinned Transformers/NumPy feature extraction | SmartTurn scorer |
-| `cpu` | onnxruntime | CPU inference |
-| `gpu` | onnxruntime-gpu | CUDA inference |
+## GigaAM v4
 
-`cpu` and `gpu` are mutually exclusive. Extras do not download model artifacts: supply local ONNX/model directories or files as appropriate. GPU availability and driver compatibility are the host's responsibility.
+Install exactly one runtime for **all** models. Set `MODELS` to an absolute directory outside source trees and `SKILL` to this installed skill directory.
 
-## Standalone consumer
-
-Declare STTlab directly in the consumer's `pyproject.toml`; merge extras to match used components. This example installs all three components with CPU inference:
-
-```toml
-[project]
-dependencies = [
-  "lumivox-sttlab[tone,gigaam,smart-turn,cpu] @ git+https://github.com/LumivoxAI/sttlab.git@master",
-]
+```bash
+uv add 'lumivox-sttlab[gigaam-v4,cpu] @ git+https://github.com/LumivoxAI/sttlab.git@master'
+export STTLAB_V4_DIR="$MODELS/gigaam/v4_rnnt" STTLAB_V4_HEAD=e2e STTLAB_V4_DEVICE=cpu
+uv run python -c 'import onnxruntime as ort; print(ort.__version__, ort.get_available_providers())'
 ```
 
-For CUDA replace `cpu` with `gpu`, never include both. The package's own `lumivox-core @ git+https://github.com/LumivoxAI/core.git@master` dependency supplies Core. Then run `uv sync`. Pin a commit in deployments that require reproducibility; `master` is mutable.
+For CUDA replace `cpu` with `gpu` in the dependency, set `STTLAB_V4_DEVICE=cuda`, and supply the driver, CUDA 12 and cuDNN 9 libraries on the loader path for ORT GPU 1.25.1. GPU builds also supply the CPU provider for both turn scorers. Do not mix wheels, even through application dependencies. A listed CUDA provider does not guarantee successful initialization or placement of every node. V4 requires the selected device; never retry implicitly on CPU.
 
-## Monorepo workspace
+For application-managed PyPI CUDA libraries, call `onnxruntime.preload_dlls(directory="")` before constructing models instead of setting the loader path. `device="cuda"` targets the encoder and streaming frontend; NumPy audio features and greedy decoding stay on CPU. Cache tensors remain on the encoder device between packets.
+Reuse the pinned dynamic FP32 export: pass the **parent** of `onnx/`. Keep `onnx/v4_rnnt_dynamic_*.onnx` (encoder, stream_frontend, stream_step, advance, raw_decoder, raw_joint, e2e_decoder, e2e_joint), matching `v4_rnnt_dynamic_{raw,e2e}_tokenizer.model` and export metadata together. The library verifies pinned files, never downloads or exports. Do not pass a checkpoint, fixed-context graph or an unrelated bundle. Select `raw` or `e2e` per instance.
 
-When STTlab is a workspace member, use the workspace's local source override for Core rather than resolving a separate Core Git checkout. In this repository the root configuration declares `override-dependencies = ["lumivox-core"]` and `sources.lumivox-core = { workspace = true }`; the workspace includes STTlab as a member. For the documented root workflow, create the shared environment and sync the selected extras:
+If absent, provision once in an isolated environment (Bash, Linux x86-64, Python 3.13, several GiB free). Start with **no** `onnx/` in the destination. Do not install export dependencies in the application. The [exporter](../scripts/export_v4.py) checks publisher input hashes before loading.
+
+```bash
+set -euo pipefail
+work=$(mktemp -d)
+mkdir -p "$STTLAB_V4_DIR"
+for f in v4_rnnt.ckpt v4_rnnt_raw_tokenizer.model v4_rnnt_e2e_tokenizer.model; do
+  test -f "$STTLAB_V4_DIR/$f" || curl -fSL --remove-on-error "https://cdn.chatwm.opensmodel.sberdevices.ru/GigaAM/$f" -o "$STTLAB_V4_DIR/$f"
+done
+curl -fsSL https://codeload.github.com/salute-developers/GigaAM/tar.gz/323ca6982c2238f9a7dd728e769dce09e1bcb908 | tar xz -C "$work" --strip-components=1
+uv venv --python 3.13 "$work/env"
+py="$work/env/bin/python"
+uv pip install --python "$py" torch==2.10.0 torchaudio==2.10.0 --index-url https://download.pytorch.org/whl/cu128
+uv pip install --python "$py" numpy==2.5.3 hydra-core==1.3.7 omegaconf==2.3.1 sentencepiece==0.2.2 soundfile==0.14.0 tqdm==4.70.1 onnx==1.19.1 ml-dtypes==0.7.0
+PYTHONPATH="$work" "$py" "$SKILL/scripts/export_v4.py" "$STTLAB_V4_DIR"
+```
+
+Run the [batch and streaming example](recognition.md) from the application environment. On SHA mismatch check the pinned export versions and filenames; never bypass verification.
+
+## GigaAM multilingual ONNX CTC
+
+Combine `gigaam` with exactly one ONNX runtime extra: `cpu` (`onnxruntime`) or `gpu` (`onnxruntime-gpu`), never both. For example:
 
 ```sh
-cd "$(uv workspace dir)" && uv venv --allow-existing --python /usr/bin/python3 --system-site-packages
-uv sync --python /usr/bin/python3 --all-packages --all-groups --all-extras --no-extra gpu
+uv add 'lumivox-sttlab[gigaam,cpu] @ git+https://github.com/LumivoxAI/sttlab.git@master'
 ```
 
-Do not omit `--no-extra gpu`: the two runtimes conflict. System packages support sibling projects; STTlab itself needs neither GStreamer nor a logger argument.
+The `gigaam` extra installs onnx-asr. Choose one runtime explicitly: `cpu` for CPU inference, or `gpu` for CUDA-enabled ONNX Runtime. No constructor downloads weights. Provision the selected model artifacts separately, preserving filenames; use `hf_hub_download(repo, filename, revision=rev, local_dir=directory)` from `huggingface_hub` or fetch `https://huggingface.co/<repo>/resolve/<rev>/<filename>` with redirects enabled.
 
-## GigaAM v4 optional extra and artifacts
+- Multilingual CTC: `istupakov/gigaam-multilingual-ctc-onnx` revision `458860e1983aef670dd9795fb6af603c82767d5d`, with `config.json`, `multilingual_vocab.txt`, and `multilingual_ctc.int8.onnx`; instantiate `Gigaam("gigaam-multilingual-ctc", directory, quantization="int8")`.
+- Multilingual large CTC: use the `istupakov/gigaam-multilingual-large-ctc-onnx` directory with `Gigaam("gigaam-multilingual-large-ctc", directory)` for unquantized weights.
 
-Install `gigaam-v4` to get native PyTorch v4 inference (`torch==2.10.0`,
-`torchaudio==2.10.0`, SentencePiece and OmegaConf). This is separate from the
-`gigaam` extra for onnx-asr v3; do not install/use upstream GigaAM. The adapter
-requires the original pinned local v4 model directory, verifies checkpoint and
-selected tokenizer hashes before deserialization, and never downloads artifacts.
-Choose `GigaamV4(path, device="cpu"|"cuda", head="raw"|"e2e")`. Model tests use
-`STTLAB_V4_DIR` and `STTLAB_V4_DEVICE` (default `cpu`); run
-`tests/test_gigaam_v4.py` only when the model files and extra are installed.
-Skipped tests provide no evidence of model inference. See
-[recognition reference](recognition.md) for batch/stream migration and output semantics.
-## Local artifacts and provider errors
+`Gigaam` defaults to CUDA then CPU. Pass `providers=["CUDAExecutionProvider"]` to prevent CPU fallback or `["CPUExecutionProvider"]` to force CPU. Check `.provider`; it does not prove node placement. An invalid list or no available candidate raises `ValueError`; if every attempted initialization fails, inspect the `RuntimeError` cause. Compare `onnxruntime.get_available_providers()` with the request and check driver, CUDA/cuDNN and artifacts.
 
-Use application-configured paths. For a known compatible CPU setup, fetch only the required Hugging Face files with `hf_hub_download(repo, filename, revision=rev, local_dir=directory)` from `huggingface_hub` (a separate provisioning tool):
+## Local turn scores — choose one
 
-- Tone: `t-tech/T-one` revision `106f3b0b32a9e107eb613312e4ebc61ff3d53926`, `model.onnx`. Pass the file.
-- Gigaam: `istupakov/gigaam-multilingual-ctc-onnx` revision `458860e1983aef670dd9795fb6af603c82767d5d`, `config.json`, `multilingual_vocab.txt`, `multilingual_ctc.int8.onnx`. Pass `Gigaam("gigaam-multilingual-ctc", directory, quantization="int8")`.
-- SmartTurn: `pipecat-ai/smart-turn-v3` revision `f766f81d3cfdf7737ac64aad813d91bbfd56bf93`, `smart-turn-v3.1-cpu.onnx`. Pass the file and a nonempty `source=`.
+Choose one runtime as above. Both scorers require CPUExecutionProvider. Provision online once, then use [turn examples](turn.md) offline.
 
-All default to CUDA then CPU. Pass `providers=["CUDAExecutionProvider"]` to forbid library-level CPU fallback, or `["CPUExecutionProvider"]` to force CPU. Check `.provider`; it does not prove node placement. An invalid list or no available candidate raises `ValueError`; if every attempted initialization fails, inspect the `RuntimeError` cause for the last failure. Compare `onnxruntime.get_available_providers()` with the request and check driver, CUDA/cuDNN and artifact compatibility.
+### Pipecat Smart Turn v3.2 CPU INT8
+
+No Agents or VAD dependency. NumPy preprocessing. Use the exact file, not renamed v3.1 weights.
+
+```bash
+set -eu
+uv add 'lumivox-sttlab[smart-turn,cpu] @ git+https://github.com/LumivoxAI/sttlab.git@master'
+mkdir -p "$MODELS/smart-turn"
+export STTLAB_SMART_MODEL="$MODELS/smart-turn/smart-turn-v3.2-cpu.onnx"
+test -f "$STTLAB_SMART_MODEL" || curl -fSL --remove-on-error https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-cpu.onnx -o "$STTLAB_SMART_MODEL"
+printf '%s  %s\n' 2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f "$STTLAB_SMART_MODEL" | sha256sum -c -
+```
+
+### LiveKit Agents only
+
+Require acceptance of the [LiveKit Model License §3](https://huggingface.co/livekit/turn-detector/blob/v0.4.1-intl/LICENSE) before provisioning. Use only with LiveKit Agents, including tests. Do not redistribute or use the model or outputs to improve other models. The application supplies the SDK, not STTlab. No plugin or Hub is needed for scoring. Provision the multilingual `v0.4.1-intl` snapshot:
+
+```bash
+set -eu
+uv add 'lumivox-sttlab[livekit-turn,cpu] @ git+https://github.com/LumivoxAI/sttlab.git@master' livekit-agents==1.9.5 livekit==1.2.1
+rev=87e35fcb1e60a569bea70346191c4886ea92e281
+export STTLAB_LIVEKIT_DIR="$MODELS/livekit/$rev"
+mkdir -p "$STTLAB_LIVEKIT_DIR/onnx"
+for f in onnx/model_q8.onnx languages.json tokenizer.json; do
+  test -f "$STTLAB_LIVEKIT_DIR/$f" || curl -fSL --remove-on-error "https://huggingface.co/livekit/turn-detector/resolve/$rev/$f" -o "$STTLAB_LIVEKIT_DIR/$f"
+done
+```
+
+Reuse an existing local snapshot directory directly, keeping any cache symlinks intact. The scorer validates the pinned assets. Do not pass `HF_HOME` or a repository ID.
+
+**Silero conflict:** `livekit-plugins-silero==1.9.5` requests the CPU `onnxruntime>=1.18` distribution by name. Prefer CPU when possible. In a dedicated **GPU-only uv application** whose callers all support the GPU wheel's CPU provider, explicitly depend on `gpu` and add `override-dependencies = ["onnxruntime; sys_platform == 'never'"]` under root `[tool.uv]` (merge existing overrides). This intentionally bypasses Silero's metadata requirement. Re-lock into a fresh environment and verify `uv pip list` has only `onnxruntime-gpu`, then exercise Silero CPU and ASR CUDA. Never apply this override to CPU deployments.

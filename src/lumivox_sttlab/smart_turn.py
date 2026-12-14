@@ -1,124 +1,109 @@
-"""Pinned smart-turn v3.1 ONNX scoring over explicit bounded audio.
+"""Pinned Smart Turn v3.2 CPU ONNX raw completion scoring.
 
-This experimental component is deliberately not an endpoint detector: callers
-own audio retention, VAD/silence gating, invocation policy and score thresholds.
+This blocking component scores caller-supplied mono 16 kHz S16LE audio. It does
+not retain turn state or make endpoint decisions; callers own audio retention,
+resumption, scheduling, and thresholds. Serialize calls to an instance. The
+runtime and feature extractor live until the instance is released.
 """
 
+import hashlib
 from pathlib import Path
-from collections.abc import Sequence
 
 import numpy as np
 
-from .turn import AcousticScore, ScoreProvenance
-from ._providers import DEFAULT_PROVIDERS, load_with_providers
+from ._providers import load_with_providers
 
 _SAMPLE_RATE = 16_000
 _WINDOW_SAMPLES = 8 * _SAMPLE_RATE
-_INPUT_SHAPE = (1, 80, 800)
-_OUTPUT_SHAPE = (1, 1)
+_MODEL_SHA256 = "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f"
+_N_FFT = 400
+_HOP_LENGTH = 160
+_MEL_FILTERS = 80
 
 
-def _position(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{name} must be a non-negative integer")
+def _whisper_mel_filters() -> np.ndarray:
+    """Build Whisper's area-normalized Slaney filter bank."""
+    log_step = np.log(6.4) / 27.0
+    max_mel = 15.0 + np.log(_SAMPLE_RATE / 2000.0) / log_step
+    mel = np.linspace(0.0, max_mel, _MEL_FILTERS + 2)
+    hz_points = np.where(mel < 15, 200.0 * mel / 3.0, 1000.0 * np.exp(log_step * (mel - 15.0)))
+    fft_hz = np.linspace(0, _SAMPLE_RATE // 2, _N_FFT // 2 + 1)
+    ramps = hz_points[:, None] - fft_hz[None, :]
+    lower = -ramps[:-2] / (hz_points[1:-1] - hz_points[:-2])[:, None]
+    upper = ramps[2:] / (hz_points[2:] - hz_points[1:-1])[:, None]
+    filters = np.maximum(0.0, np.minimum(lower, upper)).T
+    filters *= (2.0 / (hz_points[2:] - hz_points[:-2]))[None, :]
+    return filters.T
 
 
-def _compatible_shape(shape: list[int | str | None], tail: tuple[int, ...]) -> bool:
-    return len(shape) == len(tail) + 1 and (shape[0] == 1 or not isinstance(shape[0], int)) and shape[1:] == list(tail)
+_FILTERS = _whisper_mel_filters()
+_WINDOW = np.hanning(_N_FFT + 1)[:-1]
+
+
+def _features(audio: np.ndarray) -> np.ndarray:
+    """Whisper log-mel features for one normalized, fixed 8-second waveform."""
+    deviation = np.sqrt(audio.var() + 1e-7)
+    audio -= audio.mean()
+    audio /= deviation
+    padded = np.pad(audio, _N_FFT // 2, mode="reflect")
+    frames = np.lib.stride_tricks.sliding_window_view(padded, _N_FFT)[:-1:_HOP_LENGTH]
+    # Match the reference's rounding before magnitude and dynamic-range clipping.
+    spectrum = np.fft.rfft(frames * _WINDOW).astype(np.complex64)
+    power = np.abs(spectrum, dtype=np.float64) ** 2
+    mel = _FILTERS @ power.T
+    np.maximum(mel, 1e-10, out=mel)
+    log_spec = np.log10(mel).astype(np.float32)
+    np.maximum(log_spec, log_spec.max() - 8.0, out=log_spec)
+    log_spec += 4.0
+    log_spec *= 0.25
+    return log_spec[None, :, :]
 
 
 class SmartTurn:
-    """Reusable blocking smart-turn v3.1 ONNX score component.
+    """Reusable, blocking Smart Turn v3.2 CPU scorer.
 
-    Install the ``smart-turn`` extra and one ONNX Runtime extra. The caller must
-    serialize calls unless the selected runtime has separately been shown safe
-    for concurrent inference. Input bytes are converted to an owned float array
-    before inference, so the session retains no reference to caller PCM.
+    Requires the CPU provider of either runtime build. Only the pinned v3.2 CPU
+    INT8 artifact is accepted. Calls return the unthresholded completion score.
     """
 
-    def __init__(
-        self,
-        path: str | Path,
-        *,
-        source: str,
-        model: str = "smart-turn-v3.1",
-        configuration: str | None = None,
-        providers: Sequence[str] = DEFAULT_PROVIDERS,
-    ) -> None:
+    def __init__(self, path: str | Path, *, threads: int = 1) -> None:
         artifact = Path(path)
         if not artifact.is_file():
             raise FileNotFoundError(artifact)
-        import onnxruntime as ort
-        from transformers import WhisperFeatureExtractor
+        if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+            raise ValueError("threads must be a positive integer")
+        with artifact.open("rb") as model_file:
+            digest = hashlib.file_digest(model_file, "sha256")
+        if digest.hexdigest() != _MODEL_SHA256:
+            raise ValueError("Smart Turn model SHA-256 does not match the pinned v3.2 CPU artifact")
 
-        # Validate source and provenance before allocating native resources.
-        if not isinstance(source, str) or not source:
-            raise ValueError("source must be a non-empty string")
-        self.source = source
-        self.provenance = ScoreProvenance(model=model, configuration=configuration)
+        import onnxruntime as ort
 
         def load(provider: str) -> ort.InferenceSession:
             options = ort.SessionOptions()
             options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            options.intra_op_num_threads = threads
             options.inter_op_num_threads = 1
             options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             session = ort.InferenceSession(str(artifact), sess_options=options, providers=[provider])
             if provider not in session.get_providers():
                 raise RuntimeError(f"ONNX Runtime fell back from {provider}")
-            inputs = session.get_inputs()
-            outputs = session.get_outputs()
-            if len(inputs) != 1 or inputs[0].name != "input_features":
-                raise ValueError("incompatible smart-turn input name")
-            if inputs[0].type != "tensor(float)" or not _compatible_shape(inputs[0].shape, _INPUT_SHAPE[1:]):
-                raise ValueError("incompatible smart-turn input tensor")
-            if len(outputs) != 1 or outputs[0].name != "logits":
-                raise ValueError("incompatible smart-turn output name")
-            if outputs[0].type != "tensor(float)" or not _compatible_shape(outputs[0].shape, _OUTPUT_SHAPE[1:]):
-                raise ValueError("incompatible smart-turn output tensor")
             return session
 
-        self._session, self.provider = load_with_providers(providers, ort.get_available_providers(), load)
-        self._extractor = WhisperFeatureExtractor(chunk_length=8)  # type: ignore[no-untyped-call]
-
-    def score(self, pcm: bytes, *, sample_start: int, sample_end: int, event_id: int) -> AcousticScore:
-        """Score the latest eight seconds and attribute its consumed range.
-
-        ``sample_start`` and ``sample_end`` describe all supplied PCM. Overlong
-        input is truncated from the left; shorter input is left-zero-padded for
-        the model, without extending the returned real-audio range.
-        """
-        if not isinstance(pcm, bytes) or len(pcm) % 2:
-            raise ValueError("expected complete mono PCM S16LE samples as bytes")
-        _position(sample_start, "sample_start")
-        _position(sample_end, "sample_end")
-        if sample_end < sample_start or sample_end - sample_start != len(pcm) // 2:
-            raise ValueError("sample range length must match supplied PCM")
-        if isinstance(event_id, bool) or not isinstance(event_id, int) or event_id <= 0:
-            raise ValueError("event_id must be a positive integer")
-
-        consumed_start = max(sample_start, sample_end - _WINDOW_SAMPLES)
-        audio = np.frombuffer(pcm, dtype="<i2")[-_WINDOW_SAMPLES:].astype(np.float32) / 32768.0
-        if len(audio) < _WINDOW_SAMPLES:
-            audio = np.pad(audio, (_WINDOW_SAMPLES - len(audio), 0))
-        features = self._extractor(
-            audio,
-            sampling_rate=_SAMPLE_RATE,
-            return_tensors="np",
-            padding="max_length",
-            max_length=_WINDOW_SAMPLES,
-            truncation=True,
-            do_normalize=True,
-        ).input_features.astype(np.float32)
-        if features.shape != _INPUT_SHAPE:
-            raise RuntimeError(f"feature extractor returned incompatible shape: {features.shape}")
-        output = np.asarray(self._session.run(["logits"], {"input_features": features})[0])
-        if output.shape != _OUTPUT_SHAPE:
-            raise RuntimeError(f"smart-turn returned incompatible shape: {output.shape}")
-        return AcousticScore(
-            source=self.source,
-            event_id=event_id,
-            sample_start=consumed_start,
-            sample_end=sample_end,
-            value=float(output[0, 0]),
-            provenance=self.provenance,
+        self._session, self.provider = load_with_providers(
+            ["CPUExecutionProvider"], ort.get_available_providers(), load
         )
+
+    def score(self, pcm: bytes) -> float:
+        """Score current-turn PCM; reject non-bytes, empty input, and odd bytes."""
+        if not isinstance(pcm, bytes):
+            raise TypeError("pcm must be bytes containing mono S16LE audio")
+        if not pcm or len(pcm) % 2:
+            raise ValueError("pcm must contain non-empty complete S16LE samples")
+        samples = np.frombuffer(pcm, dtype="<i2")[-_WINDOW_SAMPLES:]
+        audio = np.empty(_WINDOW_SAMPLES, dtype=np.float32)
+        audio[: -len(samples)] = 0
+        np.multiply(samples, np.float32(1 / 32768), out=audio[-len(samples) :])
+        features = _features(audio)
+        output = self._session.run(None, {"input_features": features})
+        return float(output[0].item())

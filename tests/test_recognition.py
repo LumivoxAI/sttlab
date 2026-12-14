@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 import onnxruntime as ort
 
-from lumivox_sttlab.tone import Tone, ToneRun
 from lumivox_sttlab.gigaam import Gigaam
+from lumivox_sttlab.gigaam_v4 import GigaamV4
 from lumivox_sttlab._providers import DEFAULT_PROVIDERS, load_with_providers
 from lumivox_sttlab.recognition import (
     RunOutcome,
@@ -26,20 +26,19 @@ DATA = Path(__file__).resolve().parents[1] / "data"
 
 
 def test_recognizer_capabilities_reject_incompatible_requirements() -> None:
-    tone: StreamingRecognizer = object.__new__(Tone)
-    gigaam: BatchRecognizer = object.__new__(Gigaam)
-    assert tone.capabilities.intermediate is IntermediateOutput.COMPLETED_PHRASES
-    assert not tone.capabilities.requires_complete_segment
-    assert gigaam.capabilities.intermediate is IntermediateOutput.NONE
-    assert gigaam.capabilities.requires_complete_segment
-    for backend in (tone, gigaam):
+    stream: StreamingRecognizer = object.__new__(GigaamV4).streaming(future_context_ms=320)
+    batch: BatchRecognizer = object.__new__(Gigaam)
+    assert not stream.capabilities.requires_complete_segment
+    assert batch.capabilities.intermediate is IntermediateOutput.NONE
+    assert batch.capabilities.requires_complete_segment
+    for backend in (stream, batch):
         backend.capabilities.require()
         assert backend.capabilities.final_flush
-    tone.capabilities.require(intermediate=IntermediateOutput.COMPLETED_PHRASES)
-    with pytest.raises(ValueError, match="completed_phrases"):
-        gigaam.capabilities.require(intermediate=IntermediateOutput.COMPLETED_PHRASES)
+    stream.capabilities.require(intermediate=IntermediateOutput.APPEND_ONLY)
+    with pytest.raises(ValueError, match="append_only"):
+        batch.capabilities.require(intermediate=IntermediateOutput.APPEND_ONLY)
     with pytest.raises(ValueError, match="revisable_partials"):
-        tone.capabilities.require(intermediate=IntermediateOutput.REVISABLE_PARTIALS)
+        stream.capabilities.require(intermediate=IntermediateOutput.REVISABLE_PARTIALS)
     with pytest.raises(ValueError, match="flush"):
         RecognitionCapabilities(IntermediateOutput.NONE, True, False).require()
 
@@ -64,8 +63,8 @@ def test_revisable_partial_recognizer_contract_on_uneven_chunks_and_eof() -> Non
 
     backend: StreamingRecognizer = PartialRecognizer()
     backend.capabilities.require(intermediate=IntermediateOutput.REVISABLE_PARTIALS)
-    with pytest.raises(ValueError, match="completed_phrases"):
-        backend.capabilities.require(intermediate=IntermediateOutput.COMPLETED_PHRASES)
+    with pytest.raises(ValueError, match="append_only"):
+        backend.capabilities.require(intermediate=IntermediateOutput.APPEND_ONLY)
     a, b = (backend.new_run(max_samples=3) for _ in range(2))
     first = a.feed(b"\0\0")
     assert b.feed(b"\0\0\0\0\0\0")[0].sample_end == 3
@@ -113,39 +112,6 @@ def test_provider_preference_and_initialization_fallback() -> None:
         load_with_providers([], [cpu], load)
 
 
-def test_tone_retries_when_onnx_runtime_silently_falls_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    model = tmp_path / "tone.onnx"
-    model.touch()
-    attempts: list[str] = []
-
-    class Session:
-        def __init__(self, path: str, *, providers: list[str]) -> None:
-            assert path == str(model)
-            attempts.extend(providers)
-            self.provider = providers[0]
-
-        def get_providers(self) -> list[str]:
-            return ["CPUExecutionProvider"]
-
-        def get_inputs(self) -> list[SimpleNamespace]:
-            return [
-                SimpleNamespace(name="signal", type="tensor(int32)", shape=[1, 2400, 1]),
-                SimpleNamespace(name="state", type="tensor(float16)", shape=[1, 219729]),
-            ]
-
-        def get_outputs(self) -> list[SimpleNamespace]:
-            return [
-                SimpleNamespace(name="logprobs", type="tensor(float)", shape=[1, 10, 35]),
-                SimpleNamespace(name="state_next", type="tensor(float16)", shape=[1, 219729]),
-            ]
-
-    monkeypatch.setattr(ort, "get_available_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
-    monkeypatch.setattr(ort, "InferenceSession", Session)
-    runtime = Tone(model)
-    assert attempts == ["CUDAExecutionProvider", "CPUExecutionProvider"]
-    assert runtime.provider == "CPUExecutionProvider"
-
-
 def test_gigaam_retries_when_acoustic_session_falls_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import onnx_asr
 
@@ -158,7 +124,7 @@ def test_gigaam_retries_when_acoustic_session_falls_back(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(ort, "get_available_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
     monkeypatch.setattr(onnx_asr, "load_model", load_model)
-    runtime = Gigaam("gigaam-v3-ctc", tmp_path)
+    runtime = Gigaam("gigaam-multilingual-ctc", tmp_path)
     assert attempts == ["CUDAExecutionProvider", "CPUExecutionProvider"]
     assert runtime.provider == "CPUExecutionProvider"
 
@@ -188,36 +154,6 @@ def test_batch_failure_preserves_original_exception() -> None:
     runtime._asr = BrokenAsr()  # type: ignore[assignment]
     with pytest.raises(LookupError, match="inference failed"):
         runtime.recognize(b"\0\0")
-
-
-def test_tone_feed_and_flush_failures_release_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    runtime = object.__new__(Tone)
-    run = ToneRun(runtime, 10)
-
-    def fail(*args: object, **kwargs: object) -> None:
-        raise LookupError("native inference failed")
-
-    monkeypatch.setattr(run, "_window", fail)
-    with pytest.raises(LookupError, match="native inference failed"):
-        run.feed(b"\0\0")
-    assert run.outcome is RunOutcome.FAILED
-    assert len(run._pcm) == 0 and len(run._past) == 0 and len(run._state) == 0
-    with pytest.raises(RuntimeError):
-        run.finish()
-
-    flush = ToneRun(runtime, 10)
-
-    def consume_window(*, is_last: bool) -> list[Transcript]:
-        flush._pcm = flush._pcm[2400:]
-        return []
-
-    monkeypatch.setattr(flush, "_window", consume_window)
-    flush.feed(b"\0\0")
-    monkeypatch.setattr(flush, "_window", fail)
-    with pytest.raises(LookupError, match="native inference failed"):
-        flush.finish()
-    assert flush.outcome is RunOutcome.FAILED
-    assert len(flush._pcm) == 0 and len(flush._state) == 0
 
 
 def test_feed_pcm_chunks_without_vad_and_leaves_finalization_to_caller() -> None:
@@ -261,55 +197,10 @@ def _pcm(path: Path) -> bytes:
 
 
 @pytest.mark.model
-def test_gigaam_batch_russian_and_english() -> None:
-    if not (DATA / "gigaam/v3/v3_ctc.int8.onnx").exists():
-        pytest.skip("pinned model missing under data/gigaam")
-    russian = _pcm(DATA / "gigaam/example.wav")
-    ctc = Gigaam("gigaam-v3-ctc", DATA / "gigaam/v3", quantization="int8")
-    assert ctc.provider == "CPUExecutionProvider"
-    assert ctc.recognize(russian).text.startswith("ничьих не требуя похвал")
-    if (DATA / "gigaam/v3/v3_e2e_rnnt_encoder.int8.onnx").exists():
-        rnnt = Gigaam("gigaam-v3-e2e-rnnt", DATA / "gigaam/v3", quantization="int8")
-        assert rnnt.recognize(russian).text == (
-            "Ничьих не требуя похвал, Счастлив уж я надеждой сладкой, "
-            "Что дева с трепетом любви Посмотрит, может быть, украдкой "
-            "На песни грешные мои. У лукоморья дуб зелёный."
-        )
-    if (DATA / "gigaam/jfk.wav").exists() and (DATA / "gigaam/multilingual/multilingual_ctc.int8.onnx").exists():
-        english = _pcm(DATA / "gigaam/jfk.wav")
-        multi = Gigaam("gigaam-multilingual-ctc", DATA / "gigaam/multilingual", quantization="int8")
-        assert "ask not what your country can do for you" in multi.recognize(english).text
-
-
-@pytest.mark.model
-def test_tone_interleaved_runs_and_eof() -> None:
-    if not (DATA / "tone/model.onnx").exists() or not (DATA / "tone/audio_short_16k.wav").exists():
-        pytest.skip("pinned T-one model/sample missing under data/tone")
-    audio = _pcm(DATA / "tone/audio_short_16k.wav")
-    runtime = Tone(DATA / "tone/model.onnx")
-    assert runtime.provider == "CPUExecutionProvider"
-    a, b = (runtime.new_run(max_samples=len(audio) // 2) for _ in range(2))
-    events_a: list[Transcript] = []
-    events_b: list[Transcript] = []
-    for offset in range(0, len(audio), 1994):
-        chunk = audio[offset : offset + 1994]
-        events_a.extend(a.feed(chunk))
-        events_b.extend(b.feed(chunk))
-    events_a.extend(a.finish())
-    events_b.extend(b.finish())
-    assert events_a == events_b
-    assert events_a[-1].text == "ну сейчас к тебе приедет бригада давай давай я жду"
-    assert events_a[-1].final
-    phrases = [(e.phrase_start, e.phrase_end) for e in events_a if e.phrase_start is not None]
-    assert len(phrases) == 2
-    for observed, reference in zip(phrases, [(0.03, 2.91), (5.76, 6.21)], strict=True):
-        assert observed[0] == pytest.approx(reference[0], abs=0.031)
-        assert observed[1] == pytest.approx(reference[1], abs=0.031)
-    with pytest.raises(RuntimeError):
-        a.feed(b"")
-    interrupted = runtime.new_run(max_samples=len(audio) // 2)
-    interrupted.feed(audio[:1994])
-    interrupted.abort()
-    with pytest.raises(RuntimeError):
-        interrupted.finish()
-    assert runtime.new_run(max_samples=1).finish()[0].text == ""
+def test_gigaam_multilingual_batch() -> None:
+    directory = DATA / "gigaam/multilingual"
+    recording = DATA / "gigaam/jfk.wav"
+    if not recording.exists() or not (directory / "multilingual_ctc.int8.onnx").exists():
+        pytest.skip("pinned multilingual model or recording missing under data/gigaam")
+    multi = Gigaam("gigaam-multilingual-ctc", directory, quantization="int8")
+    assert "ask not what your country can do for you" in multi.recognize(_pcm(recording)).text

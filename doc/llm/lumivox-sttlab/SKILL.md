@@ -1,29 +1,17 @@
 ---
 name: lumivox-sttlab
-description: Integrate or troubleshoot Lumivox STTlab in Python for bounded synchronous speech recognition, turn observations and rules, experimental composed pipelines, or finite PCM WAV input; also use when modifying STTlab itself. Not for microphone capture, transport/server integration, conversation policy, or validated production presets.
+description: Integrate or troubleshoot Lumivox STTlab in Python, including GigaAM v4 batch and streaming ASR, multilingual ONNX CTC, PCM WAV, turn signals and experimental recipes, or modify STTlab itself. Not for microphone capture, transport, servers or conversation policy.
 ---
 
 # Lumivox STTlab
 
-Read only the references needed for the task:
+For GigaAM v4, read [setup](references/setup.md) and [recognition](references/recognition.md). Use `gigaam-v4` with dynamic FP32 graphs. For all models install exactly one ONNX Runtime (`cpu` or `gpu`); both turn scorers run on CPU even with the GPU build. The runnable example covers local weights, batch and streaming with one `lumivox_sttlab.gigaam_v4.GigaamV4` instance. For a Russian assistant demo, start with `head="e2e"` and `future_context_ms=320`; this is a pilot choice, not a production default or a latency guarantee. For multilingual ONNX CTC batch recognition, use `gigaam` and exactly one of `cpu` or `gpu`.
 
-- [Setup](references/setup.md) — Git dependency, optional model/runtime extras, standalone versus workspace installs, model artifacts and provider failures.
-- [Recognition](references/recognition.md) — batch versus streaming protocols, PCM/run contract, capabilities, transcript revisions, T-one and GigaAM v3/v4 behavior and migration.
-- [Turn signals and rules](references/turn.md) — typed observations, silence tracking, deterministic trigger rules, and smart-turn scoring.
-- [Composition](references/composition.md) — the two experimental pipeline recipes, event identities, lifecycle and failure handling.
-- [Sources and integration](references/sources.md) — WAV adapter, application-fed audio, bounds and integration limits.
-- [Development](references/development.md) — repository layout, local model assets and project checks.
+- [Setup](references/setup.md): dependencies, explicit model provisioning, device and provider errors for each backend.
+- [Recognition](references/recognition.md): imports, PCM, snapshots, lifecycle, errors and GigaAM v4 and multilingual CTC.
+- [Sources](references/sources.md): WAV input and application-fed audio.
+- [Turn signals](references/turn.md): observations and rules. For a local completion score, read [setup](references/setup.md) first. Choose [Smart Turn v3.2 CPU](scripts/smart_turn_wav.py) for current-turn audio or [Multilingual](scripts/livekit_turn_smoke.py) for Russian segment finals inside LiveKit Agents only. Reuse the session Silero VAD; only LiveKit commits turns.
+- [Composition](references/composition.md): experimental recipes and event identities.
+- [Development](references/development.md): only when changing STTlab itself.
 
-STTlab is synchronous, blocking, experimental software. Batch recognizers consume a complete caller-owned segment via `recognize(pcm)`; streaming recognizers expose bounded independent runs. Do not invent chunking or run bounds for batch inference. It accepts ordered mono
-16-kHz PCM S16LE bytes and keeps per-run mutable state separate from reusable
-loaded model objects. Feed and lifecycle calls for a run must be serialized by
-the caller; keep them off an async event loop. This does not promise concurrent
-inference safety across runs. Model feasibility checks are not quality
-validation, and no production presets or callback/optimistic-publication
-contract are provided. Applications own scheduling, transport, policy and any
-reaction to returned events.
-
-Use the supported package exports from `lumivox_sttlab`; model classes live in
-`lumivox_sttlab.tone`, `.gigaam`, and `.smart_turn`, while turn and composition
-APIs live in their respective modules. Do not infer interchangeability from a
-shared interface: consult capabilities before selecting a backend.
+Pass contiguous mono 16 kHz PCM S16LE bytes. For a complete segment call `recognize(pcm)` once. For live audio create one bounded run per utterance. Finish once at explicit EOF; abort an interrupted run. Do not automatically run both modes. Keep blocking calls off the event loop and serialize access across all views of a loaded model. The application owns capture, scheduling, endpoint decisions and dispatch. Verify a known spoken clip on the requested device, not just imports or empty input.

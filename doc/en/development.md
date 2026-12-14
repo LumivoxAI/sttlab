@@ -12,18 +12,7 @@ just --list
 just postclone
 ```
 
-`postclone` discovers the uv workspace root, creates/reuses its `.venv` with the
-system Python and system-site packages, and synchronizes all workspace packages
-and dependency groups, plus STTlab's `tone`, `gigaam`, `smart-turn`, `cpu` extras.
-The system interpreter must itself be a supported Python version. This convention
-also supports sibling projects needing system Python bindings; STTlab alone does
-not require GStreamer or PipeWire.
-
-With the complete Lumivox workspace, the parent `pyproject.toml` lists `sttlab`
-alongside `core`, `devicelab` and `linklab`. The root's `override-dependencies =
-["lumivox-core"]` and `lumivox-core = { workspace = true }` replace the Git Core
-dependency with local editable sources. Its `uv.lock` and `.venv` are authoritative.
-Run STTlab commands from `sttlab/` so checks target this project.
+`postclone` creates a workspace environment with system Python and system-site packages. In the shared Lumivox GPU workspace set `export STTLAB_ORT=gpu` before recipes: the root override excludes the CPU distribution required by Silero. Replace `--extra cpu` with `--extra gpu` below. The shared lock and local Core apply. For clean CPU checks use an isolated checkout outside the workspace.
 
 With only the STTlab repository cloned, it is its own uv project. Its declared
 `lumivox-core @ git+https://github.com/LumivoxAI/core.git@master` is resolved over
@@ -31,9 +20,7 @@ the network and recorded in its own `uv.lock`. No sibling checkout or manual
 path edit is needed. A lock records a resolved commit; refreshing a mutable
 branch deliberately uses `uv lock --upgrade-package lumivox-core`.
 
-The recipe uses `--all-extras --no-extra gpu` to include sibling extras. Do not use `--all-extras` alone: `cpu` and `gpu` conflict because both install the
-`onnxruntime` module. CUDA work belongs in a separate environment with the GPU
-extra and matching native libraries; `just postclone`/`just test` select CPU.
+`just test` and `just postclone` select CPU by default. Never combine both ONNX Runtime distributions.
 
 ## Commands
 
@@ -44,20 +31,20 @@ extra and matching native libraries; `just postclone`/`just test` select CPU.
 | `just fmt` / `just fmt_check` | Format / verify formatting with Ruff |
 | `just lint` / `just lint_fix` | Ruff lint / apply lint fixes |
 | `just typecheck` | Strict mypy for library and tests |
-| `just test` | CPU recognition extras; default tests exclude `model` |
+| `just test` | All model extras, one runtime; default tests exclude `model` |
 | `just precommit` | Format check, lint, types, tests and lock check |
 | `just build` | Build artifacts with `uv build --no-sources --clear` |
 
 For a focused behavior change, run the affected test files, for example:
 
 ```sh
-uv run --extra tone --extra gigaam --extra smart-turn --extra cpu pytest tests/test_recognition.py tests/test_sources.py
+uv run --extra gigaam --extra gigaam-v4 --extra smart-turn --extra livekit-turn --extra cpu pytest tests/test_recognition.py tests/test_sources.py
 ```
 
-Opt-in real-artifact checks:
+Opt-in real-artifact checks: for Smart Turn set `STTLAB_SMART_MODEL` to the v3.2 CPU file and `STTLAB_SMART_PCM` to a nonempty raw spoken mono 16 kHz S16LE clip.
 
 ```sh
-uv run --extra tone --extra gigaam --extra smart-turn --extra cpu pytest -m model
+uv run --extra gigaam --extra gigaam-v4 --extra smart-turn --extra livekit-turn --extra cpu pytest -m model
 ```
 
 Model tests require the pinned recordings/weights and skip when unavailable.
@@ -87,6 +74,7 @@ worker queues or automatic model downloads. Calls remain blocking and serialized
 sequential/interleaved runs are not evidence of concurrent native inference safety.
 No example threshold becomes an evaluated preset by being documented.
 
-After each task, update affected README, English/Russian documentation and skill
-references together with implementation. Update the knowledge base when durable
-constraints or task status change. Document observable behavior, not a work log.
+Update the standalone integration skill, its Russian entry point, README and
+relevant English/Russian pages alongside API, behavior or setup changes. Verify
+examples as a consumer. After verification, retain decisions in the KB and
+measurements in `.agent/research/`, then delete completed briefs and queue entries.
