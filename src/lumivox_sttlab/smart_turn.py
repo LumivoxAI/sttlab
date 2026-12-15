@@ -10,11 +10,12 @@ import hashlib
 from pathlib import Path
 
 import numpy as np
+from lumivox_core.logger import Logger
 
-from ._providers import load_with_providers
+from .recognition import SAMPLE_RATE
+from ._diagnostics import model_load
 
-_SAMPLE_RATE = 16_000
-_WINDOW_SAMPLES = 8 * _SAMPLE_RATE
+_WINDOW_SAMPLES = 8 * SAMPLE_RATE
 _MODEL_SHA256 = "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f"
 _N_FFT = 400
 _HOP_LENGTH = 160
@@ -24,10 +25,10 @@ _MEL_FILTERS = 80
 def _whisper_mel_filters() -> np.ndarray:
     """Build Whisper's area-normalized Slaney filter bank."""
     log_step = np.log(6.4) / 27.0
-    max_mel = 15.0 + np.log(_SAMPLE_RATE / 2000.0) / log_step
+    max_mel = 15.0 + np.log(SAMPLE_RATE / 2000.0) / log_step
     mel = np.linspace(0.0, max_mel, _MEL_FILTERS + 2)
     hz_points = np.where(mel < 15, 200.0 * mel / 3.0, 1000.0 * np.exp(log_step * (mel - 15.0)))
-    fft_hz = np.linspace(0, _SAMPLE_RATE // 2, _N_FFT // 2 + 1)
+    fft_hz = np.linspace(0, SAMPLE_RATE // 2, _N_FFT // 2 + 1)
     ramps = hz_points[:, None] - fft_hz[None, :]
     lower = -ramps[:-2] / (hz_points[1:-1] - hz_points[:-2])[:, None]
     upper = ramps[2:] / (hz_points[2:] - hz_points[1:-1])[:, None]
@@ -66,7 +67,13 @@ class SmartTurn:
     INT8 artifact is accepted. Calls return the unthresholded completion score.
     """
 
-    def __init__(self, path: str | Path, *, threads: int = 1) -> None:
+    def __init__(self, path: str | Path, *, threads: int = 1, logger: Logger | None = None) -> None:
+        with model_load(logger, "smart_turn") as fields:
+            self._load(path, threads)
+            if fields is not None:
+                fields["provider"] = self.provider
+
+    def _load(self, path: str | Path, threads: int) -> None:
         artifact = Path(path)
         if not artifact.is_file():
             raise FileNotFoundError(artifact)
@@ -79,20 +86,20 @@ class SmartTurn:
 
         import onnxruntime as ort
 
-        def load(provider: str) -> ort.InferenceSession:
+        self.provider = "CPUExecutionProvider"
+        if self.provider not in ort.get_available_providers():
+            raise ValueError(f"no requested ONNX provider is available: {self.provider}")
+        try:
             options = ort.SessionOptions()
             options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
             options.intra_op_num_threads = threads
             options.inter_op_num_threads = 1
             options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-            session = ort.InferenceSession(str(artifact), sess_options=options, providers=[provider])
-            if provider not in session.get_providers():
-                raise RuntimeError(f"ONNX Runtime fell back from {provider}")
-            return session
-
-        self._session, self.provider = load_with_providers(
-            ["CPUExecutionProvider"], ort.get_available_providers(), load
-        )
+            self._session = ort.InferenceSession(str(artifact), sess_options=options, providers=[self.provider])
+            if self._session.get_providers()[0] != self.provider:
+                raise RuntimeError(f"ONNX Runtime fell back from {self.provider}")
+        except Exception as error:
+            raise RuntimeError(f"could not initialize an ONNX provider ({self.provider})") from error
 
     def score(self, pcm: bytes) -> float:
         """Score current-turn PCM; reject non-bytes, empty input, and odd bytes."""

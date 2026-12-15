@@ -45,24 +45,13 @@ PYTHONPATH="$work" "$py" "$SKILL/scripts/export_v4.py" "$STTLAB_V4_DIR"
 
 Run the [batch and streaming example](recognition.md) from the application environment. On SHA mismatch check the pinned export versions and filenames; never bypass verification.
 
-## GigaAM multilingual ONNX CTC
+## Optional diagnostics
 
-Combine `gigaam` with exactly one ONNX runtime extra: `cpu` (`onnxruntime`) or `gpu` (`onnxruntime-gpu`), never both. For example:
+Pass the application's Core `Logger` as `logger=log` at construction only. `model_loaded` includes `model`, `duration_ms` and `provider` (activated encoder provider for v4), plus v4 `head` and `mode`. `model_load_failed` carries `model`, `stage` and a safe `category`; the original exception still propagates. No packet events. Keep paths, exception text, audio, messages and transcripts out of bound context too.
 
-```sh
-uv add 'lumivox-sttlab[gigaam,cpu] @ git+https://github.com/LumivoxAI/sttlab.git@master'
-```
+## Local turn scores
 
-The `gigaam` extra installs onnx-asr. Choose one runtime explicitly: `cpu` for CPU inference, or `gpu` for CUDA-enabled ONNX Runtime. No constructor downloads weights. Provision the selected model artifacts separately, preserving filenames; use `hf_hub_download(repo, filename, revision=rev, local_dir=directory)` from `huggingface_hub` or fetch `https://huggingface.co/<repo>/resolve/<rev>/<filename>` with redirects enabled.
-
-- Multilingual CTC: `istupakov/gigaam-multilingual-ctc-onnx` revision `458860e1983aef670dd9795fb6af603c82767d5d`, with `config.json`, `multilingual_vocab.txt`, and `multilingual_ctc.int8.onnx`; instantiate `Gigaam("gigaam-multilingual-ctc", directory, quantization="int8")`.
-- Multilingual large CTC: use the `istupakov/gigaam-multilingual-large-ctc-onnx` directory with `Gigaam("gigaam-multilingual-large-ctc", directory)` for unquantized weights.
-
-`Gigaam` defaults to CUDA then CPU. Pass `providers=["CUDAExecutionProvider"]` to prevent CPU fallback or `["CPUExecutionProvider"]` to force CPU. Check `.provider`; it does not prove node placement. An invalid list or no available candidate raises `ValueError`; if every attempted initialization fails, inspect the `RuntimeError` cause. Compare `onnxruntime.get_available_providers()` with the request and check driver, CUDA/cuDNN and artifacts.
-
-## Local turn scores — choose one
-
-Choose one runtime as above. Both scorers require CPUExecutionProvider. Provision online once, then use [turn examples](turn.md) offline.
+Both scorers require CPUExecutionProvider. Provision online once, then use the examples below offline. The library provides model scores; the application owns endpoint policy and deciding when to commit a turn.
 
 ### Pipecat Smart Turn v3.2 CPU INT8
 
@@ -77,9 +66,11 @@ test -f "$STTLAB_SMART_MODEL" || curl -fSL --remove-on-error https://huggingface
 printf '%s  %s\n' 2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f "$STTLAB_SMART_MODEL" | sha256sum -c -
 ```
 
+Set `WAV` to a current-turn mono PCM16 16 kHz WAV. Run `uv run --offline python "$SKILL/scripts/smart_turn_wav.py" "$STTLAB_SMART_MODEL" "$WAV"` and expect a raw probability. Use `from lumivox_sttlab.smart_turn import SmartTurn`, then `scorer = SmartTurn(path, threads=1, logger=None)` and `scorer.score(pcm)`. Supply nonempty, even-length PCM bytes, including real pauses. Only the last eight seconds are used, left padded when shorter. On continuation, discard stale results and rescore updated turn audio, not just the suffix. Reset the caller buffer at turn boundaries. Use a positive integer thread count. Missing or corrupt weights and unavailable CPU execution are errors, never scores.
+
 ### LiveKit Agents only
 
-Require acceptance of the [LiveKit Model License §3](https://huggingface.co/livekit/turn-detector/blob/v0.4.1-intl/LICENSE) before provisioning. Use only with LiveKit Agents, including tests. Do not redistribute or use the model or outputs to improve other models. The application supplies the SDK, not STTlab. No plugin or Hub is needed for scoring. Provision the multilingual `v0.4.1-intl` snapshot:
+Require acceptance of the [LiveKit Model License §3](https://huggingface.co/livekit/turn-detector/blob/v0.4.1-intl/LICENSE) before provisioning. Use only with LiveKit Agents, including tests. Do not redistribute or use the model or outputs to improve other models. The application supplies the SDK, not STTlab. No plugin or Hub is needed for scoring. This scorer returns a score; application policy decides whether and when to commit a turn. Provision the multilingual `v0.4.1-intl` snapshot:
 
 ```bash
 set -eu
@@ -93,5 +84,9 @@ done
 ```
 
 Reuse an existing local snapshot directory directly, keeping any cache symlinks intact. The scorer validates the pinned assets. Do not pass `HF_HOME` or a repository ID.
+
+Run `uv run --offline python "$SKILL/scripts/livekit_turn_smoke.py" "$STTLAB_LIVEKIT_DIR" "Готово."` inside the provisioned environment. Expect `ru threshold=... score=...` from an offline Agents test job. In an Agents job use `from lumivox_sttlab.livekit_turn import Multilingual`, then `detector = Multilingual(snapshot_dir, logger=None)`. Pass ordered `(role, text)` pairs ending with the current cumulative segment final to `detector.score(messages)`, not a partial. It keeps six nonempty user/assistant messages before merging adjacent roles and uses the last 128 tokens. `detector.threshold(language)` returns the asset threshold or `None` for unsupported languages; never invent a fallback. Empty dialogue is an error. This is not an SDK turn detector. Only LiveKit commits turns and schedules replies.
+
+For either scorer, load once, serialize blocking calls off the event loop, and release the instance after pending work finishes. The application owns any VAD, buffering, scheduling and stale-result cancellation.
 
 **Silero conflict:** `livekit-plugins-silero==1.9.5` requests the CPU `onnxruntime>=1.18` distribution by name. Prefer CPU when possible. In a dedicated **GPU-only uv application** whose callers all support the GPU wheel's CPU provider, explicitly depend on `gpu` and add `override-dependencies = ["onnxruntime; sys_platform == 'never'"]` under root `[tool.uv]` (merge existing overrides). This intentionally bypasses Silero's metadata requirement. Re-lock into a fresh environment and verify `uv pip list` has only `onnxruntime-gpu`, then exercise Silero CPU and ASR CUDA. Never apply this override to CPU deployments.

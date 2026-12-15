@@ -24,16 +24,16 @@ lock_check:
     uv lock --check
 
 fmt:
-    uv run ruff format .
+    uv run ruff format src/lumivox_sttlab tests doc/llm/lumivox-sttlab/scripts
 
 fmt_check:
-    uv run ruff format --check .
+    uv run ruff format --check src/lumivox_sttlab tests doc/llm/lumivox-sttlab/scripts
 
 lint:
-    uv run ruff check .
+    uv run ruff check src/lumivox_sttlab tests doc/llm/lumivox-sttlab/scripts
 
 lint_fix:
-    uv run ruff check --fix .
+    uv run ruff check --fix src/lumivox_sttlab tests doc/llm/lumivox-sttlab/scripts
 
 typecheck:
     uv run mypy

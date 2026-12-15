@@ -6,7 +6,10 @@ from typing import Literal
 from pathlib import Path
 from dataclasses import dataclass
 
+from lumivox_core.logger import Logger
+
 from .recognition import RunOutcome, Transcript, IntermediateOutput, RecognitionCapabilities, _RunBase, _validate_pcm
+from ._diagnostics import model_load
 
 _Mode = Literal["streaming", "batch", "both"]
 
@@ -14,21 +17,30 @@ _Mode = Literal["streaming", "batch", "both"]
 class GigaamV4:
     """Load a fixed set of graphs. Serialize calls including those through streaming views."""
 
-    capabilities = RecognitionCapabilities(
-        intermediate=IntermediateOutput.NONE, requires_complete_segment=True, final_flush=True
-    )
+    capabilities = RecognitionCapabilities(intermediate=IntermediateOutput.NONE, requires_complete_segment=True)
 
-    def __init__(self, path: str | Path, *, device: str, head: Literal["raw", "e2e"], mode: _Mode = "both") -> None:
-        if mode not in ("streaming", "batch", "both"):
-            raise ValueError("mode must be streaming, batch or both")
-        if head not in ("raw", "e2e"):
-            raise ValueError("head must be raw or e2e")
-        from ._v4_runtime import Runtime
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        device: str,
+        head: Literal["raw", "e2e"],
+        mode: _Mode = "both",
+        logger: Logger | None = None,
+    ) -> None:
+        with model_load(logger, "gigaam_v4") as fields:
+            if mode not in ("streaming", "batch", "both"):
+                raise ValueError("mode must be streaming, batch or both")
+            if head not in ("raw", "e2e"):
+                raise ValueError("head must be raw or e2e")
+            from ._v4_runtime import Runtime
 
-        self._mode = mode
-        self._runtime = Runtime(Path(path), device, head, mode)
-        if mode == "streaming":
-            self.capabilities = GigaamV4Streaming.capabilities
+            self._mode = mode
+            self._runtime = Runtime(Path(path), device, head, mode)
+            if mode == "streaming":
+                self.capabilities = GigaamV4Streaming.capabilities
+            if fields is not None:
+                fields.update(mode=mode, head=head, provider=self._runtime.encoder_provider)
 
     @property
     def mode(self) -> _Mode:
@@ -52,9 +64,7 @@ class GigaamV4Streaming:
 
     _model: GigaamV4
     future_context_ms: int
-    capabilities = RecognitionCapabilities(
-        intermediate=IntermediateOutput.APPEND_ONLY, requires_complete_segment=False, final_flush=True
-    )
+    capabilities = RecognitionCapabilities(intermediate=IntermediateOutput.APPEND_ONLY, requires_complete_segment=False)
 
     def __post_init__(self) -> None:
         if self._model.mode == "batch":
@@ -77,8 +87,8 @@ class GigaamV4Run(_RunBase):
         super()._terminate(outcome)
         del self._stream
 
-    def feed(self, pcm: bytes, *, speech: bool = True) -> tuple[Transcript, ...]:
-        self._accept(pcm, speech)
+    def feed(self, pcm: bytes) -> tuple[Transcript, ...]:
+        self._accept(pcm)
         if not pcm:
             return ()
         try:

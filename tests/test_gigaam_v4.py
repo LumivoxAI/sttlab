@@ -6,6 +6,7 @@ import hashlib
 from typing import Literal, cast
 from pathlib import Path
 from itertools import cycle
+from unittest.mock import ANY, Mock, call
 
 import pytest
 
@@ -117,10 +118,16 @@ def test_onnx_trace_and_independent_runs(
         GigaamV4(tmp_path, device=device, head=head, mode=mode)
     first.unlink()
     first.symlink_to(target)
+    log = Mock()
     if mode == "both" and head == "raw":
         model = GigaamV4(tmp_path, device=device, head=head)
     else:
-        model = GigaamV4(tmp_path, device=device, head=head, mode=mode)
+        model = GigaamV4(tmp_path, device=device, head=head, mode=mode, logger=log)
+        provider = "CUDAExecutionProvider" if device == "cuda" else "CPUExecutionProvider"
+        assert log.mock_calls == [
+            call.info("model_loaded", model="gigaam_v4", duration_ms=ANY, provider=provider, head=head, mode=mode)
+        ]
+        assert log.info.call_args.kwargs["duration_ms"] >= 0
     assert model.mode == mode
     if mode == "streaming":
         assert model.capabilities == model.streaming(future_context_ms=320).capabilities
@@ -142,6 +149,7 @@ def test_onnx_trace_and_independent_runs(
     if mode != "streaming":
         assert model.recognize(bytes(32000)).text == ""
         assert model.recognize(pcm).text == _FULL[idx]
+    assert len(log.mock_calls) == (0 if mode == "both" and head == "raw" else 1)
 
 
 def _check_streams(model: GigaamV4, pcm: bytes, idx: int) -> None:
@@ -178,7 +186,7 @@ def _check_streams(model: GigaamV4, pcm: bytes, idx: int) -> None:
         for length in cycle((2, 638, 1994, 34612, 5130)):
             if start >= len(pcm):
                 break
-            for update in irregular.feed(pcm[start : start + length], speech=False):
+            for update in irregular.feed(pcm[start : start + length]):
                 assert text.startswith(update.text)
             start += length
         interrupted.abort()

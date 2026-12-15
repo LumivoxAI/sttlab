@@ -23,7 +23,7 @@ def run_wav(
     """Recognize one PCM WAV file as one bounded run and finish it at EOF.
 
     The file must contain uncompressed mono 16-kHz 16-bit PCM. It is read as a
-    single finite segment and all chunks receive ``speech=True``. ``max_samples``
+    single finite segment. ``max_samples``
     optionally limits the complete file; a file over that limit is rejected
     before a run is created rather than truncated or split.
     """

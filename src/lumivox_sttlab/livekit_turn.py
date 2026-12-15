@@ -12,6 +12,9 @@ from collections import deque
 from collections.abc import Sequence
 
 import numpy as np
+from lumivox_core.logger import Logger
+
+from ._diagnostics import model_load
 
 if TYPE_CHECKING:
     import tiktoken
@@ -70,8 +73,13 @@ def _normalize(text: str) -> str:
 class Multilingual:
     """Score ordered (role, content) pairs in a LiveKit Agents job. Serialize calls."""
 
-    def __init__(self, snapshot_dir: str | Path) -> None:
-        directory = Path(snapshot_dir)
+    def __init__(self, snapshot_dir: str | Path, *, logger: Logger | None = None) -> None:
+        with model_load(logger, "multilingual") as fields:
+            self._load(Path(snapshot_dir))
+            if fields is not None:
+                fields["provider"] = "CPUExecutionProvider"
+
+    def _load(self, directory: Path) -> None:
         model_path = directory / "onnx" / "model_q8.onnx"
         tokenizer_path = directory / "tokenizer.json"
         languages_path = directory / "languages.json"

@@ -14,13 +14,13 @@ class _Run:
         self.max_samples = max_samples
         self.fail_feed = fail_feed
         self.sample_end = 0
-        self.chunks: list[tuple[bytes, bool]] = []
+        self.chunks: list[bytes] = []
         self.outcome: RunOutcome | None = None
 
-    def feed(self, pcm: bytes, *, speech: bool = True) -> tuple[Transcript, ...]:
+    def feed(self, pcm: bytes) -> tuple[Transcript, ...]:
         if self.fail_feed:
             raise LookupError("source consumer failed")
-        self.chunks.append((pcm, speech))
+        self.chunks.append(pcm)
         self.sample_end += len(pcm) // 2
         return (Transcript(f"update-{len(self.chunks)}", len(self.chunks), self.sample_end, False),)
 
@@ -33,7 +33,7 @@ class _Run:
 
 
 class _Recognizer:
-    capabilities = RecognitionCapabilities(IntermediateOutput.REVISABLE_PARTIALS, False, True)
+    capabilities = RecognitionCapabilities(IntermediateOutput.APPEND_ONLY, False)
 
     def __init__(self, *, fail_feed: bool = False) -> None:
         self.fail_feed = fail_feed
@@ -46,7 +46,7 @@ class _Recognizer:
 
 
 class _BatchRecognizer:
-    capabilities = RecognitionCapabilities(IntermediateOutput.NONE, True, True)
+    capabilities = RecognitionCapabilities(IntermediateOutput.NONE, True)
 
     def __init__(self) -> None:
         self.segments: list[bytes] = []
@@ -81,14 +81,14 @@ def test_run_wav_feeds_one_bounded_run_and_finishes_at_eof(tmp_path: Path) -> No
 
     run = recognizer.runs[0]
     assert run.max_samples == 5
-    assert run.chunks == [(pcm[:4], True), (pcm[4:8], True), (pcm[8:], True)]
+    assert run.chunks == [pcm[:4], pcm[4:8], pcm[8:]]
     assert [event.sample_end for event in events] == [2, 4, 5, 5]
     assert events[-1].final
     assert run.outcome is RunOutcome.FINISHED
 
     differently_chunked = _Recognizer()
     other_events = run_wav(differently_chunked, path, chunk_samples=3)
-    assert b"".join(chunk for chunk, _ in differently_chunked.runs[0].chunks) == pcm
+    assert b"".join(differently_chunked.runs[0].chunks) == pcm
     assert (other_events[-1].text, other_events[-1].sample_end, other_events[-1].final) == (
         events[-1].text,
         events[-1].sample_end,

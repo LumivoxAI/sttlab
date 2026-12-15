@@ -1,7 +1,6 @@
 """Synchronous recognition contracts for independent bounded audio runs.
 
-Input is ordered mono 16 kHz PCM S16LE. Each feed has one uniform speech label;
-recognizers consume all samples regardless of that label. Calls block the caller;
+Input is ordered mono 16 kHz PCM S16LE. Calls block the caller;
 use a worker outside an asyncio transport loop. Serialize calls to each run.
 """
 
@@ -25,7 +24,6 @@ class IntermediateOutput(str, Enum):
     """Kind of text available before finish; these kinds are not interchangeable."""
 
     NONE = "none"
-    REVISABLE_PARTIALS = "revisable_partials"
     APPEND_ONLY = "append_only"
 
 
@@ -35,29 +33,20 @@ class RecognitionCapabilities:
 
     intermediate: IntermediateOutput
     requires_complete_segment: bool
-    final_flush: bool
 
-    def require(self, *, intermediate: IntermediateOutput = IntermediateOutput.NONE, final_flush: bool = True) -> None:
-        """Reject a pipeline requirement the recognizer cannot fulfill.
-
-        NONE requests no early text; the other kinds require an exact match.
-        A revisable partial is not an append-only snapshot.
-        """
+    def require(self, *, intermediate: IntermediateOutput = IntermediateOutput.NONE) -> None:
+        """Check early output support. NONE imposes no requirement."""
         if not isinstance(intermediate, IntermediateOutput):
             raise ValueError("intermediate must be an IntermediateOutput")
         if intermediate is not IntermediateOutput.NONE and self.intermediate is not intermediate:
             raise ValueError(f"recognizer does not provide {intermediate.value}")
-        if final_flush and not self.final_flush:
-            raise ValueError("recognizer does not flush final audio")
 
 
 @dataclass(frozen=True)
 class Transcript:
     """Text snapshot for one recognizer run; revisions are local to that run.
 
-    Intermediate snapshots may revise earlier text if the recognizer declares
-    revisable partials. final=True means this recognizer has flushed at EOF,
-    not that a later, separate recognizer cannot produce another result.
+    Intermediate snapshots are cumulative. final=True marks the end of input.
     """
 
     text: str
@@ -74,8 +63,8 @@ class RecognitionRun(Protocol):
         """Terminal reason, or None while the run is active."""
         ...
 
-    def feed(self, pcm: bytes, *, speech: bool = True) -> tuple[Transcript, ...]:
-        """Consume contiguous PCM with a uniform speech label; return observations."""
+    def feed(self, pcm: bytes) -> tuple[Transcript, ...]:
+        """Consume contiguous PCM and return any new snapshots."""
         ...
 
     def finish(self) -> tuple[Transcript, ...]:
@@ -126,12 +115,10 @@ class _RunBase:
         self._closed = True
         self._outcome = outcome
 
-    def _accept(self, pcm: bytes, speech: bool = True) -> None:
+    def _accept(self, pcm: bytes) -> None:
         if self._closed:
             raise RuntimeError("run already finished or aborted")
         _validate_pcm(pcm)
-        if not isinstance(speech, bool):
-            raise ValueError("speech must be a bool")
         if self.sample_end + len(pcm) // 2 > self.max_samples:
             self._terminate(RunOutcome.OVERFLOW)
             raise OverflowError("run audio bound exceeded")
@@ -170,7 +157,7 @@ def _validate_pcm(pcm: bytes) -> None:
 
 
 def feed_pcm(run: RecognitionRun, pcm: bytes, *, chunk_samples: int = 1600) -> tuple[Transcript, ...]:
-    """Feed a complete PCM buffer in uniform speech=True chunks, without finishing.
+    """Feed a complete PCM buffer in chunks, without finishing.
 
     This is a convenience for recordings without VAD. It does not decode a file
     format; callers supply raw PCM. An empty buffer produces no feed calls.
@@ -179,7 +166,7 @@ def feed_pcm(run: RecognitionRun, pcm: bytes, *, chunk_samples: int = 1600) -> t
     _validate_pcm(pcm)
     events: list[Transcript] = []
     for offset in range(0, len(pcm), chunk_samples * 2):
-        events.extend(run.feed(pcm[offset : offset + chunk_samples * 2], speech=True))
+        events.extend(run.feed(pcm[offset : offset + chunk_samples * 2]))
     return tuple(events)
 
 

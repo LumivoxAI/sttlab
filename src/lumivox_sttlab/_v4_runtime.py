@@ -118,6 +118,7 @@ class Runtime:
             # Greedy decisions are sequential. Transfer encoded frames once, not logits per symbol.
             self.decoder = load(f"{head}_decoder")
             self.joint = load(f"{head}_joint")
+        self.encoder_provider = provider  # Checked on every enabled encoder session above.
 
     def full(self, pcm: bytes) -> str:
         if len(pcm) < 2 * _WINDOW:
